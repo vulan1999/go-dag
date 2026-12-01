@@ -22,7 +22,7 @@ func TestPipelineDAG_Render(t *testing.T) {
 	}
 
 	html := buf.String()
-	for _, want := range []string{"Daily ETL", "ID: p-1", `/static/js/dag.js`, `/static/js/htmx.min.js`} {
+	for _, want := range []string{"Daily ETL", "ID: p-1", `/static/js/dag.js?v=`, `/static/js/htmx.min.js?v=`, `/static/css/styles.css?v=`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("expected rendered HTML to contain %q", want)
 		}
