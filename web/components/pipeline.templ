@@ -18,16 +18,7 @@ templ PipelineRow(p PipelineView) {
 		<td>{ fmt.Sprintf("%d", p.NodeCount) }</td>
 		<td>{ fmt.Sprintf("%d", p.EdgeCount) }</td>
 		<td class="actions">
-			<a class="btn" href={ templ.SafeURL("/pipelines/" + p.ID + "/dag") }>DAG</a>
-			<button
-				type="button"
-				class="btn"
-				hx-get={ "/pipelines/" + p.ID }
-				hx-target={ "#pipeline-" + p.ID }
-				hx-swap="outerHTML"
-			>
-				Edit
-			</button>
+			<a class="btn" href={ templ.SafeURL("/pipelines/" + p.ID + "/dag") }>Edit</a>
 			<button
 				type="button"
 				class="btn btn-danger"

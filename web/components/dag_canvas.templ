@@ -80,7 +80,6 @@ templ DAGWorkspace(view DAGView, formErr string) {
 												}
 											</div>
 										}
-										<pre class="dag-node-config">{ node.ConfigJSON }</pre>
 										<div class="dag-node-footer">
 											<button
 												type="button"
@@ -108,35 +107,40 @@ templ DAGWorkspace(view DAGView, formErr string) {
 		<div class="dag-controls">
 			<div class="card">
 				<h3>Add Stage</h3>
+				if view.PipelineID == "" {
+					<p class="muted">Create the pipeline above to start adding stages.</p>
+				}
 				<form
 					hx-post={ "/pipelines/" + view.PipelineID + "/nodes" }
 					hx-target="#dag-workspace"
 					hx-swap="outerHTML"
 				>
-					<div class="form-group">
-						<label for="node-id">Stage ID</label>
-						<input id="node-id" type="text" name="id" placeholder="e.g. extract_users" required/>
-					</div>
-					<div class="form-group">
-						<label for="node-type">Stage Type</label>
-						<select
-							id="node-type"
-							name="type"
-							hx-get={ "/pipelines/" + view.PipelineID + "/stages/config-fields" }
-							hx-target="#stage-config-fields"
-							hx-swap="innerHTML"
-							hx-trigger="change"
-							required
-						>
-							<option value="db_source" selected>db_source</option>
-							<option value="transform">transform</option>
-							<option value="db_sink">db_sink</option>
-						</select>
-					</div>
-					<div id="stage-config-fields">
-						@StageConfigFields("db_source", nil)
-					</div>
-					<button type="submit" class="btn btn-primary">Add Stage</button>
+					<fieldset disabled?={ view.PipelineID == "" } class="fieldset-plain">
+						<div class="form-group">
+							<label for="node-id">Stage ID</label>
+							<input id="node-id" type="text" name="id" placeholder="e.g. extract_users" required/>
+						</div>
+						<div class="form-group">
+							<label for="node-type">Stage Type</label>
+							<select
+								id="node-type"
+								name="type"
+								hx-get={ "/pipelines/" + view.PipelineID + "/stages/config-fields" }
+								hx-target="#stage-config-fields"
+								hx-swap="innerHTML"
+								hx-trigger="change"
+								required
+							>
+								<option value="db_source" selected>db_source</option>
+								<option value="transform">transform</option>
+								<option value="db_sink">db_sink</option>
+							</select>
+						</div>
+						<div id="stage-config-fields">
+							@StageConfigFields("db_source", nil)
+						</div>
+						<button type="submit" class="btn btn-primary">Add Stage</button>
+					</fieldset>
 				</form>
 			</div>
 

@@ -30,6 +30,7 @@ func New(addr string, pipelineRepo pipeline.Repository) *Server {
 	// Pipeline API & UI group
 	pipelineHandler := pipeline.NewHandler(pipelineRepo)
 	mux.HandleFunc("GET /pipelines", pipelineHandler.List)
+	mux.HandleFunc("GET /pipelines/new", pipelineHandler.NewPage)
 	mux.HandleFunc("POST /pipelines", pipelineHandler.Create)
 	mux.HandleFunc("GET /pipelines/{id}", pipelineHandler.GetByID)
 	mux.HandleFunc("PUT /pipelines/{id}", pipelineHandler.Update)

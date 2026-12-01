@@ -43,7 +43,7 @@ func Pipelines(pipelines []components.PipelineView) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<section><h1>Pipelines</h1><div class=\"card\"><h2>Create Pipeline</h2><form hx-post=\"/pipelines\" hx-target=\"#pipeline-list\" hx-swap=\"beforeend\" hx-on::after-request=\"if(event.detail.successful){ this.reset(); document.getElementById('create-error').textContent=''; }\"><div class=\"form-group\"><label for=\"pipeline-name\">Name</label> <input id=\"pipeline-name\" type=\"text\" name=\"name\" placeholder=\"e.g. Daily ETL\" required></div><div class=\"form-group\"><label for=\"pipeline-nodes\">Nodes (JSON array)</label> <textarea id=\"pipeline-nodes\" name=\"nodes\" rows=\"3\" placeholder=\"[]\">[]</textarea></div><div class=\"form-group\"><label for=\"pipeline-edges\">Edges (JSON array)</label> <textarea id=\"pipeline-edges\" name=\"edges\" rows=\"2\" placeholder=\"[]\">[]</textarea></div><div id=\"create-error\" class=\"error\"></div><button type=\"submit\" class=\"btn btn-primary\">Create Pipeline</button></form></div><div class=\"card\"><h2>All Pipelines</h2><table><thead><tr><th>ID</th><th>Name</th><th>Nodes</th><th>Edges</th><th>Actions</th></tr></thead> <tbody id=\"pipeline-list\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<section><div class=\"page-header\"><h1>Pipelines</h1><a href=\"/pipelines/new\" class=\"btn btn-primary\">Create Pipeline</a></div><div class=\"card\"><div class=\"table-wrapper\"><table><thead><tr><th>ID</th><th>Name</th><th>Nodes</th><th>Edges</th><th>Actions</th></tr></thead> <tbody id=\"pipeline-list\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -53,7 +53,7 @@ func Pipelines(pipelines []components.PipelineView) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "</tbody></table></div></section>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "</tbody></table></div></div></section>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

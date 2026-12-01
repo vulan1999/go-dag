@@ -148,6 +148,13 @@ func renderDAGWorkspace(w http.ResponseWriter, r *http.Request, p *Pipeline, for
 	_ = components.DAGWorkspace(buildDAGView(p), formErr).Render(r.Context(), w)
 }
 
+func (h *Handler) NewPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := pages.PipelineDAG(components.DAGView{Valid: true}).Render(r.Context(), w); err != nil {
+		http.Error(w, "Failed to render new pipeline page", http.StatusInternalServerError)
+	}
+}
+
 func (h *Handler) GetDAG(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.loadPipelineForDAG(w, r)
 	if !ok {

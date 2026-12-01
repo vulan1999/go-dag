@@ -11,18 +11,18 @@ templ Base(title string) {
 			<script src="/static/js/htmx.min.js"></script>
 		</head>
 		<body>
-			<header>
-				<a href="/">Flow</a>
-				<nav>
+			<header role="banner">
+				<a href="/" class="site-logo">Flow</a>
+				<nav role="navigation" aria-label="Main navigation">
 					<a href="/">Home</a>
 					<a href="/pipelines">Pipelines</a>
 				</nav>
 			</header>
-			<main>
+			<main role="main">
 				{ children... }
 			</main>
-			<footer>
-				Footer
+			<footer role="contentinfo">
+				&copy; Flow &mdash; Go DAG Pipeline Designer
 			</footer>
 		</body>
 	</html>

@@ -27,4 +27,16 @@ func TestPipelineDAG_Render(t *testing.T) {
 			t.Errorf("expected rendered HTML to contain %q", want)
 		}
 	}
+
+	// Create mode (PipelineID == "")
+	var createBuf bytes.Buffer
+	if err := PipelineDAG(components.DAGView{Valid: true}).Render(context.Background(), &createBuf); err != nil {
+		t.Fatalf("failed to render create PipelineDAG: %v", err)
+	}
+	createHTML := createBuf.String()
+	for _, want := range []string{"Create Pipeline", `action="/pipelines"`, `id="dag-workspace"`} {
+		if !strings.Contains(createHTML, want) {
+			t.Errorf("expected create mode HTML to contain %q", want)
+		}
+	}
 }

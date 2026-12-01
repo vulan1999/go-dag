@@ -247,8 +247,18 @@ func TestHandler_StageConfigFieldsAndTransformedColumns(t *testing.T) {
 	if recUpd.Code != http.StatusOK {
 		t.Fatalf("expected 200 from UpdateNode, got %d", recUpd.Code)
 	}
-	if !strings.Contains(recUpd.Body.String(), "db_a_v2.sqlite") || !strings.Contains(recUpd.Body.String(), "email") {
-		t.Errorf("expected UpdateNode to render updated node properties, got: %s", recUpd.Body.String())
+	if !strings.Contains(recUpd.Body.String(), "email") || strings.Contains(recUpd.Body.String(), "dag-node-config") {
+		t.Errorf("expected UpdateNode to render updated column chip without raw JSON, got: %s", recUpd.Body.String())
+	}
+
+	// Verify GetNode reflects the persisted update
+	recGet2 := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/nodes/src_a", nil)
+	recGet2.SetPathValue("id", "pipe-1")
+	recGet2.SetPathValue("nodeId", "src_a")
+	wGet2 := httptest.NewRecorder()
+	h.GetNode(wGet2, recGet2)
+	if !strings.Contains(wGet2.Body.String(), "db_a_v2.sqlite") {
+		t.Errorf("expected GetNode after update to contain db_a_v2.sqlite, got: %s", wGet2.Body.String())
 	}
 }
 
@@ -308,5 +318,34 @@ func TestHandler_GetSQLColumns_And_AutoFillOnAdd(t *testing.T) {
 	}
 	if !strings.Contains(bodyTr, "+env") {
 		t.Errorf("expected static field chip +env, got: %s", bodyTr)
+	}
+}
+
+func TestHandler_NewPage_And_FormCreateRedirect(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	reqNew := httptest.NewRequest(http.MethodGet, "/pipelines/new", nil)
+	recNew := httptest.NewRecorder()
+	h.NewPage(recNew, reqNew)
+	if recNew.Code != http.StatusOK {
+		t.Fatalf("expected 200 from NewPage, got %d", recNew.Code)
+	}
+	if !strings.Contains(recNew.Body.String(), `action="/pipelines"`) || !strings.Contains(recNew.Body.String(), `id="dag-workspace"`) {
+		t.Errorf("expected NewPage to render create form with DAG workspace")
+	}
+
+	form := url.Values{"name": {"My New ETL"}}
+	reqCreate := httptest.NewRequest(http.MethodPost, "/pipelines", strings.NewReader(form.Encode()))
+	reqCreate.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recCreate := httptest.NewRecorder()
+	h.Create(recCreate, reqCreate)
+
+	if recCreate.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect on HTML form create, got %d", recCreate.Code)
+	}
+	loc := recCreate.Header().Get("Location")
+	if !strings.HasPrefix(loc, "/pipelines/") || !strings.HasSuffix(loc, "/dag") {
+		t.Errorf("expected redirect to /pipelines/{id}/dag, got %q", loc)
 	}
 }
