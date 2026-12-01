@@ -1,0 +1,205 @@
+package connection
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func setupTestHandler(t *testing.T, usage UsageFunc) (*Handler, *SQLiteRepository) {
+	t.Helper()
+	repo := setupTestRepo(t)
+	return NewHandler(repo, usage), repo
+}
+
+func formRequest(method, target string, form url.Values, id string) *http.Request {
+	req := httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if id != "" {
+		req.SetPathValue("id", id)
+	}
+	return req
+}
+
+func TestHandler_Page(t *testing.T) {
+	h, repo := setupTestHandler(t, nil)
+	_ = repo.Create(context.Background(), &Connection{ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: "a.sqlite", Password: "secret"})
+
+	rec := httptest.NewRecorder()
+	h.Page(rec, httptest.NewRequest(http.MethodGet, "/connections", nil))
+
+	body := rec.Body.String()
+	for _, want := range []string{"<h1>Connections</h1>", `id="connections-workspace"`, `id="add-connection-btn"`, "Main", "SQLite3", "a.sqlite", `hx-get="/connections/c-1"`, `hx-delete="/connections/c-1"`, `href="/connections"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected page to contain %q", want)
+		}
+	}
+	if strings.Contains(body, "secret") {
+		t.Errorf("connections list must never show the password")
+	}
+}
+
+func TestHandler_NewFormAndFields(t *testing.T) {
+	h, _ := setupTestHandler(t, nil)
+
+	rec := httptest.NewRecorder()
+	h.NewForm(rec, httptest.NewRequest(http.MethodGet, "/connections/new", nil))
+	body := rec.Body.String()
+	for _, want := range []string{"Add Connection", `hx-post="/connections"`, `name="name"`, `<select id="conn-driver" name="driver"`, `value="sqlite3" selected`, `value="postgres"`, `id="conn-fields"`, `name="dsn"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected new form to contain %q, got: %s", want, body)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.Fields(rec, httptest.NewRequest(http.MethodGet, "/connections/fields?driver=mysql&dsn=kept.sqlite&name=x", nil))
+	body = rec.Body.String()
+	if !strings.Contains(body, `name="dsn"`) || !strings.Contains(body, `value="kept.sqlite"`) {
+		t.Errorf("expected fields to keep the typed DSN, got: %s", body)
+	}
+	if strings.Contains(body, `name="name"`) || strings.Contains(body, `name="driver"`) {
+		t.Errorf("expected only the connection fields, got: %s", body)
+	}
+}
+
+func TestHandler_CreateUpdate(t *testing.T) {
+	h, repo := setupTestHandler(t, nil)
+	ctx := context.Background()
+
+	rec := httptest.NewRecorder()
+	h.Create(rec, formRequest(http.MethodPost, "/connections", url.Values{"name": {" Main "}, "driver": {"sqlite3"}, "dsn": {"a.sqlite"}}, ""))
+	body := rec.Body.String()
+	if !strings.Contains(body, "Main") || strings.Contains(body, `id="connection-form-card"`) {
+		t.Fatalf("expected created connection listed and panel closed, got: %s", body)
+	}
+	list, _ := repo.List(ctx)
+	if len(list) != 1 || list[0].Name != "Main" || list[0].DSN != "a.sqlite" || list[0].ID == "" {
+		t.Fatalf("expected one saved connection, got %+v", list)
+	}
+	id := list[0].ID
+
+	// Edit form prefills the saved values.
+	req := httptest.NewRequest(http.MethodGet, "/connections/"+id, nil)
+	req.SetPathValue("id", id)
+	rec = httptest.NewRecorder()
+	h.EditForm(rec, req)
+	body = rec.Body.String()
+	for _, want := range []string{"Edit Connection", `hx-put="/connections/` + id + `"`, `value="Main"`, `value="a.sqlite"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected edit form to contain %q, got: %s", want, body)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.Update(rec, formRequest(http.MethodPut, "/connections/"+id, url.Values{"name": {"Main"}, "driver": {"sqlite3"}, "dsn": {"b.sqlite"}}, id))
+	got, _ := repo.GetByID(ctx, id)
+	if got.DSN != "b.sqlite" {
+		t.Errorf("expected update to persist, got %+v", got)
+	}
+}
+
+func TestHandler_ValidationKeepsFormOpen(t *testing.T) {
+	h, repo := setupTestHandler(t, nil)
+	_ = repo.Create(context.Background(), &Connection{ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: "a.sqlite"})
+
+	tests := []struct {
+		name    string
+		form    url.Values
+		wantMsg string
+	}{
+		{"missing name", url.Values{"driver": {"sqlite3"}, "dsn": {"x.sqlite"}}, "Name is required"},
+		{"missing dsn", url.Values{"name": {"New"}, "driver": {"sqlite3"}}, "DSN is required"},
+		{"unsupported driver", url.Values{"name": {"New"}, "driver": {"bogus"}, "dsn": {"x.sqlite"}}, "Unsupported driver"},
+		{"bad port", url.Values{"name": {"New"}, "driver": {"sqlite3"}, "dsn": {"x.sqlite"}, "port": {"abc"}}, "Port must be a number"},
+		{"duplicate name", url.Values{"name": {"main"}, "driver": {"sqlite3"}, "dsn": {"x.sqlite"}}, "already exists"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.Create(rec, formRequest(http.MethodPost, "/connections", tt.form, ""))
+			body := rec.Body.String()
+			for _, want := range []string{`id="connection-form-card"`, `role="alert"`, tt.wantMsg} {
+				if !strings.Contains(body, want) {
+					t.Errorf("expected %q in re-shown form, got: %s", want, body)
+				}
+			}
+			if dsn := tt.form.Get("dsn"); dsn != "" && !strings.Contains(body, `value="`+dsn+`"`) {
+				t.Errorf("expected typed DSN %q to be kept", dsn)
+			}
+		})
+	}
+	if list, _ := repo.List(context.Background()); len(list) != 1 {
+		t.Errorf("expected no new connections to be saved, got %d", len(list))
+	}
+}
+
+func TestHandler_Delete(t *testing.T) {
+	ctx := context.Background()
+	usage := func(_ context.Context, id string) ([]string, error) {
+		if id == "used" {
+			return []string{"ETL A", "ETL B"}, nil
+		}
+		if id == "broken" {
+			return nil, errors.New("boom")
+		}
+		return nil, nil
+	}
+	h, repo := setupTestHandler(t, usage)
+	for _, id := range []string{"used", "free", "broken"} {
+		_ = repo.Create(ctx, &Connection{ID: id, Name: id, Driver: "sqlite3", DSN: id + ".sqlite"})
+	}
+
+	del := func(id string) string {
+		req := httptest.NewRequest(http.MethodDelete, "/connections/"+id, nil)
+		req.SetPathValue("id", id)
+		rec := httptest.NewRecorder()
+		h.Delete(rec, req)
+		return rec.Body.String()
+	}
+
+	body := del("used")
+	if !strings.Contains(body, `role="alert"`) || !strings.Contains(body, "ETL A, ETL B") {
+		t.Errorf("expected delete of a used connection to be blocked naming pipelines, got: %s", body)
+	}
+	if _, err := repo.GetByID(ctx, "used"); err != nil {
+		t.Errorf("used connection must not be deleted: %v", err)
+	}
+
+	if body := del("broken"); !strings.Contains(body, "Failed to check") {
+		t.Errorf("expected usage check failure to block delete, got: %s", body)
+	}
+	if _, err := repo.GetByID(ctx, "broken"); err != nil {
+		t.Errorf("connection must not be deleted when the usage check fails: %v", err)
+	}
+
+	body = del("free")
+	if strings.Contains(body, `role="alert"`) || strings.Contains(body, `data-connection-id="free"`) {
+		t.Errorf("expected free connection to be deleted and removed from the list, got: %s", body)
+	}
+	if _, err := repo.GetByID(ctx, "free"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected free connection to be deleted, got %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/connections/missing", nil)
+	req.SetPathValue("id", "missing")
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for a missing connection, got %d", rec.Code)
+	}
+}
+
+func TestHandler_EditForm_NotFound(t *testing.T) {
+	h, _ := setupTestHandler(t, nil)
+	req := httptest.NewRequest(http.MethodGet, "/connections/missing", nil)
+	req.SetPathValue("id", "missing")
+	rec := httptest.NewRecorder()
+	h.EditForm(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", rec.Code)
+	}
+}

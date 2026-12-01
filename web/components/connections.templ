@@ -1,0 +1,190 @@
+package components
+
+// DriverOption is a selectable database driver in the connection form.
+type DriverOption struct {
+	Name  string
+	Label string
+}
+
+// ConnectionFormValues are the values shown in the connection form. An empty
+// ID means the form creates a new connection.
+type ConnectionFormValues struct {
+	ID       string
+	Name     string
+	Driver   string
+	DSN      string
+	Host     string
+	Port     string
+	Username string
+	Password string
+	Database string
+}
+
+// ConnectionView is a saved connection in the connections list. It never
+// carries the password.
+type ConnectionView struct {
+	ID          string
+	Name        string
+	DriverLabel string
+	Target      string
+}
+
+const closeConnectionPanelScript = "document.getElementById('connection-panel').innerHTML=''"
+
+// DriverSelect is the database driver dropdown of the connection form.
+// Changing it re-renders only the connection fields for the chosen driver.
+templ DriverSelect(drivers []DriverOption, driver string) {
+	<div class="form-group">
+		<label for="conn-driver">Driver</label>
+		<select
+			id="conn-driver"
+			name="driver"
+			hx-get="/connections/fields"
+			hx-target="#conn-fields"
+			hx-swap="innerHTML"
+			hx-trigger="change"
+			hx-include="closest form"
+			required
+		>
+			for _, d := range drivers {
+				<option value={ d.Name } selected?={ driver == d.Name }>{ d.Label }</option>
+			}
+		</select>
+	</div>
+}
+
+// ConnectionFields renders the connection inputs for the selected driver.
+// Every driver uses a DSN for now; drivers with host/port/username/password/
+// database fields plug in here.
+templ ConnectionFields(vals ConnectionFormValues) {
+	switch vals.Driver {
+		default:
+			<div class="form-group">
+				<label for="conn-dsn">DSN (Database Path)</label>
+				<input id="conn-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. data.sqlite" required/>
+			</div>
+	}
+}
+
+// ConnectionFormCard is the Add / Edit Connection form shown in the
+// connection panel.
+templ ConnectionFormCard(drivers []DriverOption, vals ConnectionFormValues, errMsg string) {
+	<div class="card" id="connection-form-card">
+		<div class="dag-node-header">
+			if vals.ID == "" {
+				<h3>Add Connection</h3>
+			} else {
+				<h3>Edit Connection: <span class="mono">{ vals.Name }</span></h3>
+			}
+			<button type="button" class="btn btn-sm" onclick={ templ.JSUnsafeFuncCall(closeConnectionPanelScript) }>
+				Cancel
+			</button>
+		</div>
+		if errMsg != "" {
+			<div class="error" role="alert">{ errMsg }</div>
+		}
+		<form
+			if vals.ID == "" {
+				hx-post="/connections"
+			} else {
+				hx-put={ "/connections/" + vals.ID }
+			}
+			hx-target="#connections-workspace"
+			hx-swap="outerHTML"
+		>
+			<div class="form-group">
+				<label for="conn-name">Name</label>
+				<input id="conn-name" type="text" name="name" value={ vals.Name } placeholder="e.g. Warehouse" required/>
+			</div>
+			@DriverSelect(drivers, vals.Driver)
+			<div id="conn-fields">
+				@ConnectionFields(vals)
+			</div>
+			<div class="actions">
+				<button type="submit" class="btn btn-primary">
+					if vals.ID == "" {
+						Add Connection
+					} else {
+						Save Changes
+					}
+				</button>
+			</div>
+		</form>
+	</div>
+}
+
+// ConnectionsWorkspace is the saved connections list plus the connection panel.
+// It is swapped as a whole after every create, update or delete.
+templ ConnectionsWorkspace(conns []ConnectionView, errMsg string, panel templ.Component) {
+	<div id="connections-workspace">
+		if errMsg != "" {
+			<div class="error" role="alert">{ errMsg }</div>
+		}
+		<div class="card">
+			<div class="card-header">
+				<h2>Saved Connections</h2>
+				<button
+					type="button"
+					id="add-connection-btn"
+					class="btn btn-primary btn-sm"
+					hx-get="/connections/new"
+					hx-target="#connection-panel"
+					hx-swap="innerHTML"
+				>
+					+ Add Connection
+				</button>
+			</div>
+			if len(conns) == 0 {
+				<p class="muted">No connections yet. Click &ldquo;Add Connection&rdquo; to create one.</p>
+			} else {
+				<div class="table-wrapper">
+					<table>
+						<thead>
+							<tr>
+								<th>Name</th>
+								<th>Driver</th>
+								<th>Target</th>
+								<th>Actions</th>
+							</tr>
+						</thead>
+						<tbody id="connection-list">
+							for _, c := range conns {
+								<tr data-connection-id={ c.ID }>
+									<td>{ c.Name }</td>
+									<td>{ c.DriverLabel }</td>
+									<td class="mono">{ c.Target }</td>
+									<td>
+										<button
+											type="button"
+											class="btn btn-sm"
+											hx-get={ "/connections/" + c.ID }
+											hx-target="#connection-panel"
+											hx-swap="innerHTML"
+										>
+											Edit
+										</button>
+										<button
+											type="button"
+											class="btn btn-danger btn-sm"
+											hx-delete={ "/connections/" + c.ID }
+											hx-target="#connections-workspace"
+											hx-swap="outerHTML"
+											hx-confirm={ "Delete connection " + c.Name + "?" }
+										>
+											Delete
+										</button>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+		</div>
+		<div id="connection-panel">
+			if panel != nil {
+				@panel
+			}
+		</div>
+	</div>
+}

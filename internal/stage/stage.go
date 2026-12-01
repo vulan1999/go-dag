@@ -38,19 +38,39 @@ func NewRegistry() *Registry {
 	}
 }
 
+// RegistryOption configures a registry created by NewDefaultRegistry.
+type RegistryOption func(*registryOptions)
+
+type registryOptions struct {
+	resolveConnection ConnectionResolver
+}
+
+// WithConnectionResolver lets db_source and db_sink stages reference saved
+// connections by ID.
+func WithConnectionResolver(resolver ConnectionResolver) RegistryOption {
+	return func(o *registryOptions) { o.resolveConnection = resolver }
+}
+
 // NewDefaultRegistry creates a registry pre-populated with all built-in stages.
-func NewDefaultRegistry() *Registry {
+func NewDefaultRegistry(opts ...RegistryOption) *Registry {
+	var o registryOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	r := NewRegistry()
 	r.Register("source", NewSourceStage)
 	r.Register("filter", NewFilterStage)
 	r.Register("transform", NewTransformStage)
 	r.Register("sink", NewSinkStage)
-	r.Register("db_source", NewDBSourceStage)
-	r.Register("db_sink", NewDBSinkStage)
+	r.Register("db_source", func(raw json.RawMessage) (Stage, error) {
+		return newDBSourceStage(raw, o.resolveConnection)
+	})
+	r.Register("db_sink", func(raw json.RawMessage) (Stage, error) {
+		return newDBSinkStage(raw, o.resolveConnection)
+	})
 	return r
 }
 
-// Register binds a stage type name to a constructor.
 func (r *Registry) Register(stageType string, fn Constructor) {
 	if strings.TrimSpace(stageType) == "" || fn == nil {
 		return

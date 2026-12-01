@@ -2,17 +2,27 @@ package pipeline
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vulan1999/go-dag/internal/connection"
 )
 
 func setupDAGTestHandler(t *testing.T) (*Handler, *Pipeline, func()) {
 	t.Helper()
 	repo, cleanup := setupTestDB(t)
-	h := NewHandler(repo)
+	conns, err := connection.NewSQLiteRepository(repo.db)
+	if err != nil {
+		cleanup()
+		t.Fatalf("failed to init connection repository: %v", err)
+	}
+	h := NewHandler(repo, conns)
 
 	p := &Pipeline{
 		ID:    "pipe-1",
@@ -494,26 +504,6 @@ func TestHandler_UpdateNode_StagePanel(t *testing.T) {
 	}
 }
 
-func TestHandler_GetConnectionFields(t *testing.T) {
-	h, _, cleanup := setupDAGTestHandler(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "/stages/connection-fields?driver=postgres&dsn=db_a.sqlite&query=SELECT+1", nil)
-	rec := httptest.NewRecorder()
-	h.GetConnectionFields(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, `name="dsn"`) || !strings.Contains(body, `value="db_a.sqlite"`) {
-		t.Errorf("expected DSN input keeping the typed value, got: %s", body)
-	}
-	if strings.Contains(body, `name="query"`) || strings.Contains(body, `name="driver"`) {
-		t.Errorf("expected only connection fields to be rendered, got: %s", body)
-	}
-}
-
 func TestHandler_UnsupportedDriver_KeepsFormOpen(t *testing.T) {
 	h, _, cleanup := setupDAGTestHandler(t)
 	defer cleanup()
@@ -551,7 +541,7 @@ func TestHandler_UnsupportedDriver_KeepsFormOpen(t *testing.T) {
 	}
 }
 
-func TestHandler_GetNode_LegacyEmptyDriverPrefillsSQLite(t *testing.T) {
+func TestHandler_GetNode_LegacyInlineConnection(t *testing.T) {
 	h, p, cleanup := setupDAGTestHandler(t)
 	defer cleanup()
 
@@ -572,9 +562,176 @@ func TestHandler_GetNode_LegacyEmptyDriverPrefillsSQLite(t *testing.T) {
 	h.GetNode(rec, req)
 
 	body := rec.Body.String()
-	for _, want := range []string{`value="sqlite3" selected`, `value="old.sqlite"`} {
+	for _, want := range []string{
+		`<option value="__legacy__" selected>Legacy: sqlite3 · old.sqlite</option>`,
+		`<input type="hidden" name="dsn" value="old.sqlite">`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected legacy stage edit form to contain %q, got: %s", want, body)
 		}
+	}
+}
+
+func saveTestConnection(t *testing.T, h *Handler, c connection.Connection) {
+	t.Helper()
+	if err := h.conns.Create(context.Background(), &c); err != nil {
+		t.Fatalf("failed to save connection: %v", err)
+	}
+}
+
+func TestHandler_StageWithSavedConnection(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+	saveTestConnection(t, h, connection.Connection{ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: "main.sqlite"})
+	saveTestConnection(t, h, connection.Connection{ID: "c-2", Name: "Backup", Driver: "sqlite3", DSN: "backup.sqlite"})
+	pipePath := map[string]string{"id": "pipe-1"}
+	nodePath := map[string]string{"id": "pipe-1", "nodeId": "src_a"}
+
+	// The Add Stage form offers the saved connections.
+	req := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/stages/new", nil)
+	req.SetPathValue("id", "pipe-1")
+	rec := httptest.NewRecorder()
+	h.NewStageForm(rec, req)
+	for _, want := range []string{`name="connection_id"`, `<option value="c-1">Main (SQLite3)</option>`, `<option value="c-2">Backup (SQLite3)</option>`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("expected Add Stage form to contain %q, got: %s", want, rec.Body.String())
+		}
+	}
+
+	// Adding a stage stores only the connection ID.
+	add := url.Values{"id": {"src_a"}, "type": {"db_source"}, "connection_id": {"c-1"}, "query": {"SELECT id FROM users"}}
+	rec = httptest.NewRecorder()
+	h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", add, pipePath))
+	if strings.Contains(rec.Body.String(), `role="alert"`) {
+		t.Fatalf("unexpected error adding stage: %s", rec.Body.String())
+	}
+	p, _ := h.repo.GetByID(context.Background(), "pipe-1")
+	var cfg map[string]any
+	if err := json.Unmarshal(p.Nodes[0].Config, &cfg); err != nil {
+		t.Fatalf("bad config: %v", err)
+	}
+	if cfg["connection_id"] != "c-1" {
+		t.Errorf("expected connection_id c-1, got %v", cfg)
+	}
+	if _, ok := cfg["dsn"]; ok {
+		t.Errorf("stage with a saved connection must not store a DSN, got %v", cfg)
+	}
+	if _, ok := cfg["driver"]; ok {
+		t.Errorf("stage with a saved connection must not store a driver, got %v", cfg)
+	}
+
+	// The Edit form preselects the saved connection.
+	getReq := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/nodes/src_a", nil)
+	getReq.SetPathValue("id", "pipe-1")
+	getReq.SetPathValue("nodeId", "src_a")
+	rec = httptest.NewRecorder()
+	h.GetNode(rec, getReq)
+	if !strings.Contains(rec.Body.String(), `<option value="c-1" selected>Main (SQLite3)</option>`) {
+		t.Errorf("expected Edit form to preselect Main, got: %s", rec.Body.String())
+	}
+
+	// Switching to another saved connection is saved.
+	upd := url.Values{"type": {"db_source"}, "connection_id": {"c-2"}, "query": {"SELECT id FROM users"}}
+	h.UpdateNode(httptest.NewRecorder(), postForm(t, http.MethodPut, "/pipelines/pipe-1/nodes/src_a", upd, nodePath))
+	p, _ = h.repo.GetByID(context.Background(), "pipe-1")
+	if !strings.Contains(string(p.Nodes[0].Config), `"connection_id":"c-2"`) {
+		t.Errorf("expected stage to switch to c-2, got %s", p.Nodes[0].Config)
+	}
+
+	// Deleting a used connection is reported by PipelinesUsingConnection.
+	used, err := PipelinesUsingConnection(context.Background(), h.repo, "c-2")
+	if err != nil || len(used) != 1 || used[0] != "ETL Pipeline" {
+		t.Errorf("expected c-2 to be used by ETL Pipeline, got %v (err %v)", used, err)
+	}
+}
+
+func TestHandler_StageConnectionValidation(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+	saveTestConnection(t, h, connection.Connection{ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: "main.sqlite"})
+	pipePath := map[string]string{"id": "pipe-1"}
+
+	tests := []struct {
+		name    string
+		form    url.Values
+		wantMsg string
+	}{
+		{"unknown connection", url.Values{"id": {"s"}, "type": {"db_sink"}, "connection_id": {"missing"}, "table": {"users_out"}, "columns": {"id"}}, "Unknown connection: missing"},
+		{"no connection", url.Values{"id": {"s"}, "type": {"db_sink"}, "table": {"users_out"}, "columns": {"id"}}, "Connection is required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", tt.form, pipePath))
+			body := rec.Body.String()
+			for _, want := range []string{`id="node-add-card"`, `role="alert"`, tt.wantMsg, `value="users_out"`, `<option value="c-1">Main (SQLite3)</option>`} {
+				if !strings.Contains(body, want) {
+					t.Errorf("expected %q in re-shown form, got: %s", want, body)
+				}
+			}
+		})
+	}
+}
+
+func TestHandler_LegacyStageKeepsInlineConnection(t *testing.T) {
+	h, p, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+	saveTestConnection(t, h, connection.Connection{ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: "main.sqlite"})
+	p.Nodes = append(p.Nodes, Node{
+		ID:     "legacy_sink",
+		Type:   "db_sink",
+		Config: []byte(`{"driver":"sqlite3","dsn":"old.sqlite","table":"users","columns":["id"]}`),
+	})
+	if err := h.repo.Update(context.Background(), p); err != nil {
+		t.Fatalf("failed to save legacy stage: %v", err)
+	}
+	nodePath := map[string]string{"id": "pipe-1", "nodeId": "legacy_sink"}
+
+	// Saving with the legacy option keeps the inline driver + DSN.
+	keep := url.Values{"type": {"db_sink"}, "connection_id": {"__legacy__"}, "driver": {"sqlite3"}, "dsn": {"old.sqlite"}, "table": {"users2"}, "columns": {"id"}}
+	rec := httptest.NewRecorder()
+	h.UpdateNode(rec, postForm(t, http.MethodPut, "/pipelines/pipe-1/nodes/legacy_sink", keep, nodePath))
+	if strings.Contains(rec.Body.String(), `role="alert"`) {
+		t.Fatalf("unexpected error: %s", rec.Body.String())
+	}
+	got, _ := h.repo.GetByID(context.Background(), "pipe-1")
+	var cfg map[string]any
+	_ = json.Unmarshal(got.Nodes[0].Config, &cfg)
+	if cfg["dsn"] != "old.sqlite" || cfg["driver"] != "sqlite3" || cfg["table"] != "users2" || cfg["connection_id"] != nil {
+		t.Errorf("expected inline connection kept, got %v", cfg)
+	}
+
+	// Picking a saved connection replaces the inline one.
+	move := url.Values{"type": {"db_sink"}, "connection_id": {"c-1"}, "driver": {"sqlite3"}, "dsn": {"old.sqlite"}, "table": {"users2"}, "columns": {"id"}}
+	h.UpdateNode(httptest.NewRecorder(), postForm(t, http.MethodPut, "/pipelines/pipe-1/nodes/legacy_sink", move, nodePath))
+	got, _ = h.repo.GetByID(context.Background(), "pipe-1")
+	cfg = nil
+	_ = json.Unmarshal(got.Nodes[0].Config, &cfg)
+	if cfg["connection_id"] != "c-1" || cfg["dsn"] != nil || cfg["driver"] != nil {
+		t.Errorf("expected saved connection to replace inline one, got %v", cfg)
+	}
+}
+
+func TestHandler_GetSQLColumns_SavedConnection(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	dbPath := filepath.Join(t.TempDir(), "src.sqlite")
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE users (id INTEGER, email TEXT)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	db.Close()
+	saveTestConnection(t, h, connection.Connection{ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: dbPath})
+
+	// SELECT * cannot be parsed, so the columns come from the saved connection.
+	req := httptest.NewRequest(http.MethodGet, "/stages/sql-columns?connection_id=c-1&query="+url.QueryEscape("SELECT * FROM users"), nil)
+	rec := httptest.NewRecorder()
+	h.GetSQLColumns(rec, req)
+	if !strings.Contains(rec.Body.String(), `value="id, email"`) {
+		t.Errorf("expected columns detected through the saved connection, got: %s", rec.Body.String())
 	}
 }

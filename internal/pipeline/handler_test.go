@@ -27,7 +27,7 @@ func setupTestHandler(t *testing.T) (*Handler, Repository) {
 		t.Fatalf("failed to init repository: %v", err)
 	}
 
-	return NewHandler(repo), repo
+	return NewHandler(repo, nil), repo
 }
 
 func TestHandler_Create_JSON_Success(t *testing.T) {

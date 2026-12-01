@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+
+	"github.com/vulan1999/go-dag/internal/connection"
 )
 
 func TestDBSourceAndSink_ETL(t *testing.T) {
@@ -112,14 +114,14 @@ func TestDBStages_ConfigValidation(t *testing.T) {
 	}
 }
 
-func TestDBStages_Driver(t *testing.T) {
+func TestDBStages_LegacyInlineConnection(t *testing.T) {
 	t.Run("empty driver defaults to sqlite3", func(t *testing.T) {
 		st, err := NewDBSourceStage(json.RawMessage(`{"dsn":"a.db","query":"SELECT 1"}`))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got := st.(*DBSourceStage).cfg.Driver; got != DefaultDriver {
-			t.Errorf("expected default driver %q, got %q", DefaultDriver, got)
+		if got := st.(*DBSourceStage).conn.Driver; got != connection.DefaultDriver {
+			t.Errorf("expected default driver %q, got %q", connection.DefaultDriver, got)
 		}
 	})
 
@@ -131,19 +133,63 @@ func TestDBStages_Driver(t *testing.T) {
 			t.Errorf("expected ErrInvalidConfig for unsupported sink driver, got %v", err)
 		}
 	})
+}
 
-	t.Run("every supported driver is accepted", func(t *testing.T) {
-		for _, d := range SupportedDrivers {
-			raw := json.RawMessage(`{"driver":"` + d.Name + `","dsn":"x","table":"users","columns":["id"]}`)
-			if _, err := NewDBSinkStage(raw); err != nil {
-				t.Errorf("expected driver %q to be accepted, got %v", d.Name, err)
-			}
-			if !IsSupportedDriver(d.Name) {
-				t.Errorf("IsSupportedDriver(%q) = false", d.Name)
-			}
+func TestDBStages_SavedConnection(t *testing.T) {
+	saved := map[string]connection.Connection{
+		"c-1": {ID: "c-1", Name: "Main", Driver: "sqlite3", DSN: "a.db"},
+	}
+	resolver := func(id string) (connection.Connection, error) {
+		c, ok := saved[id]
+		if !ok {
+			return connection.Connection{}, connection.ErrNotFound
 		}
-		if IsSupportedDriver("") || IsSupportedDriver("SQLITE3") {
-			t.Errorf("expected empty and wrong-case names to be unsupported")
+		return c, nil
+	}
+	reg := NewDefaultRegistry(WithConnectionResolver(resolver))
+
+	t.Run("resolves connection by id", func(t *testing.T) {
+		st, err := reg.Create("db_source", json.RawMessage(`{"connection_id":"c-1","query":"SELECT 1"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := st.(*DBSourceStage).conn; got.ID != "c-1" || got.DSN != "a.db" {
+			t.Errorf("expected saved connection c-1, got %+v", got)
+		}
+		sink, err := reg.Create("db_sink", json.RawMessage(`{"connection_id":"c-1","table":"users","columns":["id"]}`))
+		if err != nil {
+			t.Fatalf("unexpected sink error: %v", err)
+		}
+		if got := sink.(*DBSinkStage).conn; got.ID != "c-1" {
+			t.Errorf("expected sink to use saved connection c-1, got %+v", got)
+		}
+	})
+
+	t.Run("saved connection wins over inline fields", func(t *testing.T) {
+		st, err := reg.Create("db_source", json.RawMessage(`{"connection_id":"c-1","driver":"bogus","dsn":"x","query":"SELECT 1"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := st.(*DBSourceStage).conn.DSN; got != "a.db" {
+			t.Errorf("expected saved DSN a.db, got %q", got)
+		}
+	})
+
+	t.Run("unknown connection is rejected", func(t *testing.T) {
+		if _, err := reg.Create("db_sink", json.RawMessage(`{"connection_id":"missing","table":"users","columns":["id"]}`)); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("expected ErrInvalidConfig for unknown connection, got %v", err)
+		}
+	})
+
+	t.Run("connection id without resolver is rejected", func(t *testing.T) {
+		if _, err := NewDBSourceStage(json.RawMessage(`{"connection_id":"c-1","query":"SELECT 1"}`)); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("expected ErrInvalidConfig without a resolver, got %v", err)
+		}
+	})
+
+	t.Run("missing connection is rejected", func(t *testing.T) {
+		if _, err := reg.Create("db_source", json.RawMessage(`{"query":"SELECT 1"}`)); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("expected ErrInvalidConfig without any connection, got %v", err)
 		}
 	})
 }

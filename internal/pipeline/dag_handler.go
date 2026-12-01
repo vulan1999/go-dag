@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
+	"github.com/vulan1999/go-dag/internal/connection"
 	"github.com/vulan1999/go-dag/internal/dag"
 	"github.com/vulan1999/go-dag/internal/stage"
 	"github.com/vulan1999/go-dag/web/components"
@@ -164,12 +166,17 @@ func renderDAGWorkspaceView(w http.ResponseWriter, r *http.Request, view compone
 // stageConfigValuesFromForm reads the submitted stage config inputs back into
 // form values, so a re-shown form keeps what the user typed.
 func stageConfigValuesFromForm(r *http.Request) components.StageConfigValues {
+	connID := strings.TrimSpace(r.FormValue("connection_id"))
+	if connID == components.LegacyConnectionValue {
+		connID = ""
+	}
 	vals := components.StageConfigValues{
-		Driver:  r.FormValue("driver"),
-		DSN:     r.FormValue("dsn"),
-		Query:   r.FormValue("query"),
-		Columns: r.FormValue("columns"),
-		Table:   r.FormValue("table"),
+		ConnectionID: connID,
+		Driver:       r.FormValue("driver"),
+		DSN:          r.FormValue("dsn"),
+		Query:        r.FormValue("query"),
+		Columns:      r.FormValue("columns"),
+		Table:        r.FormValue("table"),
 	}
 	from, to := r.Form["rename_from[]"], r.Form["rename_to[]"]
 	for i := 0; i < len(from) && i < len(to); i++ {
@@ -182,6 +189,71 @@ func stageConfigValuesFromForm(r *http.Request) components.StageConfigValues {
 	return vals
 }
 
+// withConnectionOptions adds the saved connections offered in the Connection
+// dropdown of db_source / db_sink forms.
+func (h *Handler) withConnectionOptions(ctx context.Context, vals components.StageConfigValues) components.StageConfigValues {
+	if h.conns == nil {
+		return vals
+	}
+	conns, err := h.conns.List(ctx)
+	if err != nil {
+		return vals
+	}
+	vals.ConnectionOptions = make([]components.ConnectionOption, 0, len(conns))
+	for _, c := range conns {
+		vals.ConnectionOptions = append(vals.ConnectionOptions, components.ConnectionOption{
+			ID:          c.ID,
+			Name:        c.Name,
+			DriverLabel: connection.DriverLabel(c.Driver),
+		})
+	}
+	return vals
+}
+
+// resolveConnection looks up saved connections for stage validation and
+// column detection.
+func (h *Handler) resolveConnection(ctx context.Context) stage.ConnectionResolver {
+	return func(id string) (connection.Connection, error) {
+		if h.conns == nil {
+			return connection.Connection{}, connection.ErrNotFound
+		}
+		c, err := h.conns.GetByID(ctx, id)
+		if err != nil {
+			return connection.Connection{}, err
+		}
+		return *c, nil
+	}
+}
+
+// stageConnectionFromForm returns the connection a submitted db_source /
+// db_sink form uses: a saved connection (connection_id), or the inline driver
+// + DSN of a legacy stage. The returned ID is empty for an inline connection.
+func stageConnectionFromForm(r *http.Request, resolve stage.ConnectionResolver) (string, connection.Connection, error) {
+	id := strings.TrimSpace(r.FormValue("connection_id"))
+	if id == components.LegacyConnectionValue {
+		id = ""
+	}
+	if id != "" {
+		conn, err := resolve(id)
+		if err != nil {
+			return id, connection.Connection{}, fmt.Errorf("Unknown connection: %s", id)
+		}
+		return id, conn, nil
+	}
+
+	conn := connection.Connection{
+		Driver: strings.TrimSpace(r.FormValue("driver")),
+		DSN:    strings.TrimSpace(r.FormValue("dsn")),
+	}
+	if conn.Driver != "" && !connection.IsSupportedDriver(conn.Driver) {
+		return "", conn, fmt.Errorf("Unsupported driver: %s", conn.Driver)
+	}
+	if conn.DSN == "" {
+		return "", conn, errors.New("Connection is required")
+	}
+	return "", conn, nil
+}
+
 // NewStageForm renders an empty Add Stage form into the stage panel.
 func (h *Handler) NewStageForm(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.loadPipelineForDAG(w, r)
@@ -189,9 +261,10 @@ func (h *Handler) NewStageForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	vals := h.withConnectionOptions(r.Context(), components.StageConfigValues{})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = components.NodeAddCard(p.ID, "", "db_source", components.StageConfigValues{}, collectTransformedColumns(p), "").Render(r.Context(), w)
+	_ = components.NodeAddCard(p.ID, "", "db_source", vals, collectTransformedColumns(p), "").Render(r.Context(), w)
 }
 
 func (h *Handler) NewPage(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +378,7 @@ func parseCommaList(raw string) []string {
 	return out
 }
 
-func buildStageConfigFromForm(nodeType string, r *http.Request) (json.RawMessage, error) {
+func buildStageConfigFromForm(nodeType string, r *http.Request, resolve stage.ConnectionResolver) (json.RawMessage, error) {
 	if rawConfig := strings.TrimSpace(r.FormValue("config")); rawConfig != "" {
 		if !json.Valid([]byte(rawConfig)) {
 			return nil, errors.New("Stage config must be valid JSON")
@@ -313,31 +386,29 @@ func buildStageConfigFromForm(nodeType string, r *http.Request) (json.RawMessage
 		return json.RawMessage(rawConfig), nil
 	}
 
-	if nodeType == "db_source" || nodeType == "db_sink" {
-		if driver := strings.TrimSpace(r.FormValue("driver")); driver != "" && !stage.IsSupportedDriver(driver) {
-			return nil, fmt.Errorf("Unsupported driver: %s", driver)
-		}
-	}
-
 	switch nodeType {
 	case "db_source":
+		connID, conn, err := stageConnectionFromForm(r, resolve)
+		if err != nil {
+			return nil, err
+		}
 		cols := parseCommaList(r.FormValue("columns"))
 		query := strings.TrimSpace(r.FormValue("query"))
-		driver := strings.TrimSpace(r.FormValue("driver"))
-		dsn := strings.TrimSpace(r.FormValue("dsn"))
 		if len(cols) == 0 && query != "" {
 			cols = stage.ParseSelectColumns(query)
-			if len(cols) == 0 && dsn != "" {
-				if introspected, err := stage.IntrospectQueryColumns(r.Context(), driver, dsn, query); err == nil {
+			if len(cols) == 0 {
+				if introspected, err := stage.IntrospectQueryColumns(r.Context(), conn, query); err == nil {
 					cols = introspected
 				}
 			}
 		}
 		cfg := stage.DBSourceConfig{
-			Driver:  driver,
-			DSN:     dsn,
-			Query:   query,
-			Columns: cols,
+			ConnectionID: connID,
+			Query:        query,
+			Columns:      cols,
+		}
+		if connID == "" {
+			cfg.Driver, cfg.DSN = conn.Driver, conn.DSN
 		}
 		return json.Marshal(cfg)
 	case "transform":
@@ -378,11 +449,17 @@ func buildStageConfigFromForm(nodeType string, r *http.Request) (json.RawMessage
 		}
 		return json.Marshal(stage.TransformConfig{Rename: rename, Set: set})
 	case "db_sink":
+		connID, conn, err := stageConnectionFromForm(r, resolve)
+		if err != nil {
+			return nil, err
+		}
 		cfg := stage.DBSinkConfig{
-			Driver:  strings.TrimSpace(r.FormValue("driver")),
-			DSN:     strings.TrimSpace(r.FormValue("dsn")),
-			Table:   strings.TrimSpace(r.FormValue("table")),
-			Columns: parseCommaList(r.FormValue("columns")),
+			ConnectionID: connID,
+			Table:        strings.TrimSpace(r.FormValue("table")),
+			Columns:      parseCommaList(r.FormValue("columns")),
+		}
+		if connID == "" {
+			cfg.Driver, cfg.DSN = conn.Driver, conn.DSN
 		}
 		return json.Marshal(cfg)
 	default:
@@ -391,34 +468,20 @@ func buildStageConfigFromForm(nodeType string, r *http.Request) (json.RawMessage
 }
 
 func (h *Handler) GetSQLColumns(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("query"))
-	driver := strings.TrimSpace(r.URL.Query().Get("driver"))
-	dsn := strings.TrimSpace(r.URL.Query().Get("dsn"))
+	query := strings.TrimSpace(r.FormValue("query"))
 
 	cols := stage.ParseSelectColumns(query)
-	if len(cols) == 0 && query != "" && dsn != "" {
-		if introspected, err := stage.IntrospectQueryColumns(r.Context(), driver, dsn, query); err == nil {
-			cols = introspected
+	if len(cols) == 0 && query != "" {
+		if _, conn, err := stageConnectionFromForm(r, h.resolveConnection(r.Context())); err == nil {
+			if introspected, err := stage.IntrospectQueryColumns(r.Context(), conn, query); err == nil {
+				cols = introspected
+			}
 		}
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_ = components.OutputColumnsInput(strings.Join(cols, ", ")).Render(r.Context(), w)
-}
-
-// GetConnectionFields renders the connection inputs for the selected driver,
-// keeping the DSN already typed in the form.
-func (h *Handler) GetConnectionFields(w http.ResponseWriter, r *http.Request) {
-	driver := strings.TrimSpace(r.URL.Query().Get("driver"))
-	vals := components.StageConfigValues{
-		Driver: driver,
-		DSN:    strings.TrimSpace(r.URL.Query().Get("dsn")),
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_ = components.ConnectionFields(driver, vals).Render(r.Context(), w)
 }
 
 func (h *Handler) GetStageConfigFields(w http.ResponseWriter, r *http.Request) {
@@ -432,7 +495,8 @@ func (h *Handler) GetStageConfigFields(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = components.StageConfigFields(stageType, transformedCols).Render(r.Context(), w)
+	vals := h.withConnectionOptions(r.Context(), components.StageConfigValues{})
+	_ = components.StageConfigFieldsWithValues(stageType, vals, transformedCols).Render(r.Context(), w)
 }
 
 func (h *Handler) AddNode(w http.ResponseWriter, r *http.Request) {
@@ -452,7 +516,7 @@ func (h *Handler) AddNode(w http.ResponseWriter, r *http.Request) {
 			formType = "db_source"
 		}
 		renderDAGWorkspaceWithInspector(w, r, p, components.NodeAddCard(
-			p.ID, nodeID, formType, stageConfigValuesFromForm(r), collectTransformedColumns(p), msg,
+			p.ID, nodeID, formType, h.withConnectionOptions(r.Context(), stageConfigValuesFromForm(r)), collectTransformedColumns(p), msg,
 		))
 	}
 
@@ -470,13 +534,13 @@ func (h *Handler) AddNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfgBytes, err := buildStageConfigFromForm(nodeType, r)
+	cfgBytes, err := buildStageConfigFromForm(nodeType, r, h.resolveConnection(r.Context()))
 	if err != nil {
 		fail(err.Error())
 		return
 	}
 
-	if _, err := stage.NewDefaultRegistry().Create(nodeType, cfgBytes); err != nil {
+	if _, err := stage.NewDefaultRegistry(stage.WithConnectionResolver(h.resolveConnection(r.Context()))).Create(nodeType, cfgBytes); err != nil {
 		fail(err.Error())
 		return
 	}
@@ -508,6 +572,7 @@ func extractStageConfigValues(n Node) components.StageConfigValues {
 	case "db_source":
 		var cfg stage.DBSourceConfig
 		if json.Unmarshal(n.Config, &cfg) == nil {
+			vals.ConnectionID = cfg.ConnectionID
 			vals.Driver = cfg.Driver
 			vals.DSN = cfg.DSN
 			vals.Query = cfg.Query
@@ -537,6 +602,7 @@ func extractStageConfigValues(n Node) components.StageConfigValues {
 	case "db_sink":
 		var cfg stage.DBSinkConfig
 		if json.Unmarshal(n.Config, &cfg) == nil {
+			vals.ConnectionID = cfg.ConnectionID
 			vals.Driver = cfg.Driver
 			vals.DSN = cfg.DSN
 			vals.Table = cfg.Table
@@ -561,7 +627,7 @@ func (h *Handler) GetNode(w http.ResponseWriter, r *http.Request) {
 				p.ID,
 				n.ID,
 				n.Type,
-				extractStageConfigValues(n),
+				h.withConnectionOptions(r.Context(), extractStageConfigValues(n)),
 				collectTransformedColumns(p),
 				"",
 			).Render(r.Context(), w)
@@ -601,7 +667,7 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 			formType = p.Nodes[idx].Type
 		}
 		renderDAGWorkspaceWithInspector(w, r, p, components.NodeEditCard(
-			p.ID, nodeID, formType, stageConfigValuesFromForm(r), collectTransformedColumns(p), msg,
+			p.ID, nodeID, formType, h.withConnectionOptions(r.Context(), stageConfigValuesFromForm(r)), collectTransformedColumns(p), msg,
 		))
 	}
 
@@ -614,13 +680,13 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfgBytes, err := buildStageConfigFromForm(nodeType, r)
+	cfgBytes, err := buildStageConfigFromForm(nodeType, r, h.resolveConnection(r.Context()))
 	if err != nil {
 		fail(err.Error())
 		return
 	}
 
-	if _, err := stage.NewDefaultRegistry().Create(nodeType, cfgBytes); err != nil {
+	if _, err := stage.NewDefaultRegistry(stage.WithConnectionResolver(h.resolveConnection(r.Context()))).Create(nodeType, cfgBytes); err != nil {
 		fail(err.Error())
 		return
 	}

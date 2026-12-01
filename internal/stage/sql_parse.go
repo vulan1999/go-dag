@@ -2,10 +2,12 @@ package stage
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"strings"
+	"time"
 	"unicode"
+
+	"github.com/vulan1999/go-dag/internal/connection"
 )
 
 // ParseSelectColumns extracts output column names/aliases from the outermost
@@ -61,31 +63,35 @@ func ParseSelectColumns(query string) []string {
 	return cols
 }
 
+// introspectTimeout bounds column detection, which runs while the user types,
+// so an unreachable database cannot hang the form.
+const introspectTimeout = 3 * time.Second
+
 // IntrospectQueryColumns inspects output column names by executing the query
 // with LIMIT 0. For sqlite3 file DSNs, it skips execution if the file does not
 // exist yet so it never creates stray empty database files.
-func IntrospectQueryColumns(ctx context.Context, driver, dsn, query string) ([]string, error) {
-	if strings.TrimSpace(driver) == "" {
-		driver = "sqlite3"
-	}
-	dsn = strings.TrimSpace(dsn)
+func IntrospectQueryColumns(ctx context.Context, conn connection.Connection, query string) ([]string, error) {
+	conn.Normalize()
 	query = strings.TrimRight(strings.TrimSpace(query), "; \t\r\n")
-	if dsn == "" || query == "" {
+	if conn.DataSourceName() == "" || query == "" {
 		return nil, nil
 	}
-	if driver == "sqlite3" && dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
-		if _, err := os.Stat(dsn); err != nil {
+	if conn.Driver == "sqlite3" && conn.DSN != ":memory:" && !strings.HasPrefix(conn.DSN, "file:") {
+		if _, err := os.Stat(conn.DSN); err != nil {
 			return nil, err
 		}
 	}
 
-	db, err := sql.Open(driver, dsn)
+	db, err := conn.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx, "SELECT * FROM ("+query+") LIMIT 0")
+	ctx, cancel := context.WithTimeout(ctx, introspectTimeout)
+	defer cancel()
+
+	rows, err := db.QueryContext(ctx, "SELECT * FROM ("+query+") AS q LIMIT 0")
 	if err != nil {
 		return nil, err
 	}

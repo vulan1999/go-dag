@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/vulan1999/go-dag/internal/connection"
 )
 
 func TestParseSelectColumns(t *testing.T) {
@@ -78,7 +80,7 @@ func TestIntrospectQueryColumns(t *testing.T) {
 	}
 	db.Close()
 
-	cols, err := IntrospectQueryColumns(context.Background(), "sqlite3", dbPath, "SELECT * FROM users")
+	cols, err := IntrospectQueryColumns(context.Background(), connection.Connection{Driver: "sqlite3", DSN: dbPath}, "SELECT * FROM users;")
 	if err != nil {
 		t.Fatalf("unexpected introspection error: %v", err)
 	}
