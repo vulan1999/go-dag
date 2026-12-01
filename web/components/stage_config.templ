@@ -139,15 +139,61 @@ templ StageConfigFieldsWithValues(stageType string, vals StageConfigValues, tran
 	}
 }
 
+// closeInspectorScript empties the stage panel and clears the selected-stage
+// highlight. It falls back to a plain clear when dag.js is not loaded.
+const closeInspectorScript = "window.closeNodeInspector ? closeNodeInspector() : (document.getElementById('node-inspector').innerHTML='')"
+
+templ NodeAddCard(pipelineID string, nodeID string, stageType string, vals StageConfigValues, transformedCols []string, errMsg string) {
+	<div class="card" id="node-add-card">
+		<div class="dag-node-header">
+			<h3>Add Stage</h3>
+			<button type="button" class="btn btn-sm" onclick={ templ.JSUnsafeFuncCall(closeInspectorScript) }>
+				Cancel
+			</button>
+		</div>
+		if errMsg != "" {
+			<div class="error" role="alert">{ errMsg }</div>
+		}
+		<form
+			hx-post={ "/pipelines/" + pipelineID + "/nodes" }
+			hx-target="#dag-workspace"
+			hx-swap="outerHTML"
+		>
+			<div class="form-group">
+				<label for="node-id">Stage ID</label>
+				<input id="node-id" type="text" name="id" value={ nodeID } placeholder="e.g. extract_users" required/>
+			</div>
+			<div class="form-group">
+				<label for="node-type">Stage Type</label>
+				<select
+					id="node-type"
+					name="type"
+					hx-get={ "/pipelines/" + pipelineID + "/stages/config-fields" }
+					hx-target="#stage-config-fields"
+					hx-swap="innerHTML"
+					hx-trigger="change"
+					required
+				>
+					<option value="db_source" selected?={ stageType == "db_source" }>db_source</option>
+					<option value="transform" selected?={ stageType == "transform" }>transform</option>
+					<option value="db_sink" selected?={ stageType == "db_sink" }>db_sink</option>
+				</select>
+			</div>
+			<div id="stage-config-fields">
+				@StageConfigFieldsWithValues(stageType, vals, transformedCols)
+			</div>
+			<div class="actions">
+				<button type="submit" class="btn btn-primary">Add Stage</button>
+			</div>
+		</form>
+	</div>
+}
+
 templ NodeEditCard(pipelineID string, nodeID string, stageType string, vals StageConfigValues, transformedCols []string, errMsg string) {
-	<div class="card" id="node-edit-card">
+	<div class="card" id="node-edit-card" data-selected-node={ nodeID }>
 		<div class="dag-node-header">
 			<h3>Edit Stage: <span class="mono">{ nodeID }</span></h3>
-			<button
-				type="button"
-				class="btn btn-sm"
-				onclick="document.getElementById('node-inspector').innerHTML=''"
-			>
+			<button type="button" class="btn btn-sm" onclick={ templ.JSUnsafeFuncCall(closeInspectorScript) }>
 				Cancel
 			</button>
 		</div>

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/a-h/templ"
 	"github.com/vulan1999/go-dag/internal/dag"
 	"github.com/vulan1999/go-dag/internal/stage"
 	"github.com/vulan1999/go-dag/web/components"
@@ -143,9 +144,54 @@ func (h *Handler) loadPipelineForDAG(w http.ResponseWriter, r *http.Request) (*P
 }
 
 func renderDAGWorkspace(w http.ResponseWriter, r *http.Request, p *Pipeline, formErr string) {
+	renderDAGWorkspaceView(w, r, buildDAGView(p), formErr)
+}
+
+// renderDAGWorkspaceWithInspector re-renders the workspace with the stage panel
+// already holding the given component, so a form stays open after a failed submit.
+func renderDAGWorkspaceWithInspector(w http.ResponseWriter, r *http.Request, p *Pipeline, inspector templ.Component) {
+	view := buildDAGView(p)
+	view.Inspector = inspector
+	renderDAGWorkspaceView(w, r, view, "")
+}
+
+func renderDAGWorkspaceView(w http.ResponseWriter, r *http.Request, view components.DAGView, formErr string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = components.DAGWorkspace(buildDAGView(p), formErr).Render(r.Context(), w)
+	_ = components.DAGWorkspace(view, formErr).Render(r.Context(), w)
+}
+
+// stageConfigValuesFromForm reads the submitted stage config inputs back into
+// form values, so a re-shown form keeps what the user typed.
+func stageConfigValuesFromForm(r *http.Request) components.StageConfigValues {
+	vals := components.StageConfigValues{
+		Driver:  r.FormValue("driver"),
+		DSN:     r.FormValue("dsn"),
+		Query:   r.FormValue("query"),
+		Columns: r.FormValue("columns"),
+		Table:   r.FormValue("table"),
+	}
+	from, to := r.Form["rename_from[]"], r.Form["rename_to[]"]
+	for i := 0; i < len(from) && i < len(to); i++ {
+		vals.RenamePairs = append(vals.RenamePairs, components.MappingPair{Key: from[i], Value: to[i]})
+	}
+	keys, setVals := r.Form["set_key[]"], r.Form["set_val[]"]
+	for i := 0; i < len(keys) && i < len(setVals); i++ {
+		vals.SetPairs = append(vals.SetPairs, components.MappingPair{Key: keys[i], Value: setVals[i]})
+	}
+	return vals
+}
+
+// NewStageForm renders an empty Add Stage form into the stage panel.
+func (h *Handler) NewStageForm(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.loadPipelineForDAG(w, r)
+	if !ok {
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = components.NodeAddCard(p.ID, "", "db_source", components.StageConfigValues{}, collectTransformedColumns(p), "").Render(r.Context(), w)
 }
 
 func (h *Handler) NewPage(w http.ResponseWriter, r *http.Request) {
@@ -375,37 +421,49 @@ func (h *Handler) AddNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
-		renderDAGWorkspace(w, r, p, "Invalid form data")
-		return
-	}
-
+	parseErr := r.ParseForm()
 	nodeID := strings.TrimSpace(r.FormValue("id"))
 	nodeType := strings.TrimSpace(r.FormValue("type"))
 
+	// On failure keep the Add Stage form open with the error and the typed values.
+	fail := func(msg string) {
+		formType := nodeType
+		if formType == "" {
+			formType = "db_source"
+		}
+		renderDAGWorkspaceWithInspector(w, r, p, components.NodeAddCard(
+			p.ID, nodeID, formType, stageConfigValuesFromForm(r), collectTransformedColumns(p), msg,
+		))
+	}
+
+	if parseErr != nil {
+		fail("Invalid form data")
+		return
+	}
+
 	if nodeID == "" {
-		renderDAGWorkspace(w, r, p, "Stage ID is required")
+		fail("Stage ID is required")
 		return
 	}
 	if nodeType == "" {
-		renderDAGWorkspace(w, r, p, "Stage type is required")
+		fail("Stage type is required")
 		return
 	}
 
 	cfgBytes, err := buildStageConfigFromForm(nodeType, r)
 	if err != nil {
-		renderDAGWorkspace(w, r, p, err.Error())
+		fail(err.Error())
 		return
 	}
 
 	if _, err := stage.NewDefaultRegistry().Create(nodeType, cfgBytes); err != nil {
-		renderDAGWorkspace(w, r, p, err.Error())
+		fail(err.Error())
 		return
 	}
 
 	for _, existing := range p.Nodes {
 		if existing.ID == nodeID {
-			renderDAGWorkspace(w, r, p, "Stage ID already exists: "+nodeID)
+			fail("Stage ID already exists: " + nodeID)
 			return
 		}
 	}
@@ -513,25 +571,37 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseForm(); err != nil {
-		renderDAGWorkspace(w, r, p, "Invalid form data")
-		return
+	parseErr := r.ParseForm()
+	nodeType := strings.TrimSpace(r.FormValue("type"))
+
+	// On failure keep this stage's Edit Stage form open with the error and the typed values.
+	fail := func(msg string) {
+		formType := nodeType
+		if formType == "" {
+			formType = p.Nodes[idx].Type
+		}
+		renderDAGWorkspaceWithInspector(w, r, p, components.NodeEditCard(
+			p.ID, nodeID, formType, stageConfigValuesFromForm(r), collectTransformedColumns(p), msg,
+		))
 	}
 
-	nodeType := strings.TrimSpace(r.FormValue("type"))
+	if parseErr != nil {
+		fail("Invalid form data")
+		return
+	}
 	if nodeType == "" {
-		renderDAGWorkspace(w, r, p, "Stage type is required")
+		fail("Stage type is required")
 		return
 	}
 
 	cfgBytes, err := buildStageConfigFromForm(nodeType, r)
 	if err != nil {
-		renderDAGWorkspace(w, r, p, err.Error())
+		fail(err.Error())
 		return
 	}
 
 	if _, err := stage.NewDefaultRegistry().Create(nodeType, cfgBytes); err != nil {
-		renderDAGWorkspace(w, r, p, err.Error())
+		fail(err.Error())
 		return
 	}
 

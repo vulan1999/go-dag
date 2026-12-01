@@ -349,3 +349,147 @@ func TestHandler_NewPage_And_FormCreateRedirect(t *testing.T) {
 		t.Errorf("expected redirect to /pipelines/{id}/dag, got %q", loc)
 	}
 }
+
+func postForm(t *testing.T, method, target string, form url.Values, pathValues map[string]string) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for k, v := range pathValues {
+		req.SetPathValue(k, v)
+	}
+	return req
+}
+
+func TestHandler_NewStageForm(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/stages/new", nil)
+	req.SetPathValue("id", "pipe-1")
+	rec := httptest.NewRecorder()
+	h.NewStageForm(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`id="node-add-card"`, `hx-post="/pipelines/pipe-1/nodes"`, `id="stage-config-fields"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected Add Stage form to contain %q, got: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `id="dag-workspace"`) {
+		t.Errorf("expected only the Add Stage form, not the whole workspace")
+	}
+
+	// Unknown pipeline
+	reqMissing := httptest.NewRequest(http.MethodGet, "/pipelines/missing/stages/new", nil)
+	reqMissing.SetPathValue("id", "missing")
+	recMissing := httptest.NewRecorder()
+	h.NewStageForm(recMissing, reqMissing)
+	if recMissing.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for unknown pipeline, got %d", recMissing.Code)
+	}
+}
+
+func TestHandler_AddNode_StagePanel(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+	path := map[string]string{"id": "pipe-1"}
+
+	// Validation error keeps the Add Stage form open with the error and typed values.
+	bad := url.Values{
+		"id":     {"load"},
+		"type":   {"db_sink"},
+		"driver": {"sqlite3"},
+		"dsn":    {"db_b.sqlite"},
+		// missing table → stage validation fails
+	}
+	rec := httptest.NewRecorder()
+	h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", bad, path))
+	body := rec.Body.String()
+	for _, want := range []string{`id="dag-workspace"`, `id="node-add-card"`, `role="alert"`, `value="load"`, `<option value="db_sink" selected>`, "db_b.sqlite"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected failed add to keep form open with %q, got: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `data-node-id="load"`) {
+		t.Errorf("expected invalid stage not to be added")
+	}
+
+	// Success closes the panel.
+	good := url.Values{
+		"id":      {"src_a"},
+		"type":    {"db_source"},
+		"driver":  {"sqlite3"},
+		"dsn":     {"db_a.sqlite"},
+		"query":   {"SELECT id FROM users"},
+		"columns": {"id"},
+	}
+	rec = httptest.NewRecorder()
+	h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", good, path))
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-node-id="src_a"`) {
+		t.Fatalf("expected stage to be added, got: %s", body)
+	}
+	if strings.Contains(body, `id="node-add-card"`) {
+		t.Errorf("expected successful add to close the stage panel")
+	}
+
+	// Duplicate ID keeps the form open with the error.
+	rec = httptest.NewRecorder()
+	h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", good, path))
+	body = rec.Body.String()
+	if !strings.Contains(body, `id="node-add-card"`) || !strings.Contains(body, "Stage ID already exists: src_a") {
+		t.Errorf("expected duplicate error inside the Add Stage form, got: %s", body)
+	}
+}
+
+func TestHandler_UpdateNode_StagePanel(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	src := url.Values{
+		"id":      {"src_a"},
+		"type":    {"db_source"},
+		"driver":  {"sqlite3"},
+		"dsn":     {"db_a.sqlite"},
+		"query":   {"SELECT id FROM users"},
+		"columns": {"id"},
+	}
+	h.AddNode(httptest.NewRecorder(), postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", src, map[string]string{"id": "pipe-1"}))
+	nodePath := map[string]string{"id": "pipe-1", "nodeId": "src_a"}
+
+	// GetNode marks the stage as selected.
+	getReq := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/nodes/src_a", nil)
+	getReq.SetPathValue("id", "pipe-1")
+	getReq.SetPathValue("nodeId", "src_a")
+	getRec := httptest.NewRecorder()
+	h.GetNode(getRec, getReq)
+	if !strings.Contains(getRec.Body.String(), `data-selected-node="src_a"`) {
+		t.Errorf("expected Edit Stage form to mark src_a as selected, got: %s", getRec.Body.String())
+	}
+
+	// Validation error keeps this stage's Edit Stage form open.
+	bad := url.Values{"type": {"db_sink"}, "driver": {"sqlite3"}, "dsn": {"db_b.sqlite"}}
+	rec := httptest.NewRecorder()
+	h.UpdateNode(rec, postForm(t, http.MethodPut, "/pipelines/pipe-1/nodes/src_a", bad, nodePath))
+	body := rec.Body.String()
+	for _, want := range []string{`id="node-edit-card"`, `data-selected-node="src_a"`, `role="alert"`, "db_b.sqlite"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected failed update to keep edit form open with %q, got: %s", want, body)
+		}
+	}
+	if strings.Count(body, `class="card" id="node-`) != 1 {
+		t.Errorf("expected exactly one stage form in the panel")
+	}
+
+	// Successful save closes the panel.
+	good := url.Values{"type": {"db_source"}, "driver": {"sqlite3"}, "dsn": {"db_a2.sqlite"}, "query": {"SELECT id FROM users"}, "columns": {"id"}}
+	rec = httptest.NewRecorder()
+	h.UpdateNode(rec, postForm(t, http.MethodPut, "/pipelines/pipe-1/nodes/src_a", good, nodePath))
+	body = rec.Body.String()
+	if strings.Contains(body, `id="node-edit-card"`) || strings.Contains(body, "data-selected-node") {
+		t.Errorf("expected successful save to close the stage panel, got: %s", body)
+	}
+}

@@ -38,6 +38,7 @@ func New(addr string, pipelineRepo pipeline.Repository) *Server {
 	mux.HandleFunc("GET /pipelines/{id}/dag", pipelineHandler.GetDAG)
 	mux.HandleFunc("GET /stages/sql-columns", pipelineHandler.GetSQLColumns)
 	mux.HandleFunc("GET /pipelines/{id}/stages/config-fields", pipelineHandler.GetStageConfigFields)
+	mux.HandleFunc("GET /pipelines/{id}/stages/new", pipelineHandler.NewStageForm)
 	mux.HandleFunc("POST /pipelines/{id}/nodes", pipelineHandler.AddNode)
 	mux.HandleFunc("GET /pipelines/{id}/nodes/{nodeId}", pipelineHandler.GetNode)
 	mux.HandleFunc("PUT /pipelines/{id}/nodes/{nodeId}", pipelineHandler.UpdateNode)

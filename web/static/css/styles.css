@@ -188,6 +188,17 @@ h4 { font-size: 0.9rem; margin: 0 0 0.5rem 0; }
 	background: #fff;
 }
 
+.card-header {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 0.75rem;
+	flex-wrap: wrap;
+	margin-bottom: 0.75rem;
+}
+
+.card-header h2 { margin: 0; }
+
 /* ============================================================
    Table
    ============================================================ */
@@ -330,6 +341,12 @@ th {
 .dag-node:hover {
 	border-color: #2563eb;
 	box-shadow: 0 2px 6px rgba(37, 99, 235, 0.15);
+}
+
+.dag-node.dag-node-selected {
+	border-color: #2563eb;
+	box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
+	background: #eff6ff;
 }
 
 .dag-node-header {
