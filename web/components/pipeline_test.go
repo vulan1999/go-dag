@@ -23,7 +23,7 @@ func TestPipelineRow_Render(t *testing.T) {
 	}
 
 	html := buf.String()
-	for _, want := range []string{"pipeline-abc-123", "Sample Pipeline", `hx-get="/pipelines/abc-123"`, `hx-delete="/pipelines/abc-123"`} {
+	for _, want := range []string{"pipeline-abc-123", "Sample Pipeline", `href="/pipelines/abc-123/dag"`, `hx-delete="/pipelines/abc-123"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("expected rendered HTML to contain %q", want)
 		}

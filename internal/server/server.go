@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vulan1999/go-dag/internal/pipeline"
+	"github.com/vulan1999/go-dag/web/assets"
 )
 
 type Server struct {
@@ -25,11 +26,12 @@ func New(addr string, pipelineRepo pipeline.Repository) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /{$}", homeHandler)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
+	mux.Handle("GET "+assets.URLPrefix, http.StripPrefix(assets.URLPrefix, http.FileServer(http.Dir(assets.Dir))))
 
 	// Pipeline API & UI group
 	pipelineHandler := pipeline.NewHandler(pipelineRepo)
 	mux.HandleFunc("GET /pipelines", pipelineHandler.List)
+	mux.HandleFunc("GET /pipelines/new", pipelineHandler.NewPage)
 	mux.HandleFunc("POST /pipelines", pipelineHandler.Create)
 	mux.HandleFunc("GET /pipelines/{id}", pipelineHandler.GetByID)
 	mux.HandleFunc("PUT /pipelines/{id}", pipelineHandler.Update)
@@ -37,6 +39,7 @@ func New(addr string, pipelineRepo pipeline.Repository) *Server {
 	mux.HandleFunc("GET /pipelines/{id}/dag", pipelineHandler.GetDAG)
 	mux.HandleFunc("GET /stages/sql-columns", pipelineHandler.GetSQLColumns)
 	mux.HandleFunc("GET /pipelines/{id}/stages/config-fields", pipelineHandler.GetStageConfigFields)
+	mux.HandleFunc("GET /pipelines/{id}/stages/new", pipelineHandler.NewStageForm)
 	mux.HandleFunc("POST /pipelines/{id}/nodes", pipelineHandler.AddNode)
 	mux.HandleFunc("GET /pipelines/{id}/nodes/{nodeId}", pipelineHandler.GetNode)
 	mux.HandleFunc("PUT /pipelines/{id}/nodes/{nodeId}", pipelineHandler.UpdateNode)

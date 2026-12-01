@@ -1,5 +1,7 @@
 package layouts
 
+import "github.com/vulan1999/go-dag/web/assets"
+
 templ Base(title string) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -7,22 +9,22 @@ templ Base(title string) {
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 			<title>{ title }</title>
-			<link rel="stylesheet" href="/static/css/styles.css"/>
-			<script src="/static/js/htmx.min.js"></script>
+			<link rel="stylesheet" href={ assets.URL("css/styles.css") }/>
+			<script src={ assets.URL("js/htmx.min.js") }></script>
 		</head>
 		<body>
-			<header>
-				<a href="/">Flow</a>
-				<nav>
+			<header role="banner">
+				<a href="/" class="site-logo">Flow</a>
+				<nav role="navigation" aria-label="Main navigation">
 					<a href="/">Home</a>
 					<a href="/pipelines">Pipelines</a>
 				</nav>
 			</header>
-			<main>
+			<main role="main">
 				{ children... }
 			</main>
-			<footer>
-				Footer
+			<footer role="contentinfo">
+				&copy; Flow &mdash; Go DAG Pipeline Designer
 			</footer>
 		</body>
 	</html>

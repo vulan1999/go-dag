@@ -62,9 +62,37 @@
 		});
 	}
 
-	document.addEventListener("DOMContentLoaded", renderDAGEdges);
+	// Highlight the stage whose Edit Stage form is open in the stage panel.
+	// The panel holds at most one form, so at most one stage is highlighted.
+	function syncSelectedNode() {
+		const card = document.querySelector("#node-inspector [data-selected-node]");
+		const selectedId = card ? card.dataset.selectedNode : null;
+		document.querySelectorAll("#dag-canvas .dag-node").forEach((el) => {
+			const selected = selectedId !== null && el.dataset.nodeId === selectedId;
+			el.classList.toggle("dag-node-selected", selected);
+			if (selected) {
+				el.setAttribute("aria-current", "true");
+			} else {
+				el.removeAttribute("aria-current");
+			}
+		});
+	}
+
+	window.closeNodeInspector = function () {
+		const inspector = document.getElementById("node-inspector");
+		if (inspector) inspector.innerHTML = "";
+		syncSelectedNode();
+	};
+
+	document.addEventListener("DOMContentLoaded", function () {
+		renderDAGEdges();
+		syncSelectedNode();
+	});
 	window.addEventListener("resize", renderDAGEdges);
-	document.body.addEventListener("htmx:afterSwap", renderDAGEdges);
+	document.body.addEventListener("htmx:afterSwap", function () {
+		renderDAGEdges();
+		syncSelectedNode();
+	});
 
 	window.addMappingRow = function (btn, kind) {
 		const section = btn.closest(".mapping-section");

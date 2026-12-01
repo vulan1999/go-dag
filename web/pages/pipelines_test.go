@@ -27,7 +27,7 @@ func TestPipelinesPage_Render(t *testing.T) {
 	}
 
 	html := buf.String()
-	for _, want := range []string{"Pipelines", `hx-post="/pipelines"`, "Test Flow", "/static/styles.css"} {
+	for _, want := range []string{"Pipelines", `href="/pipelines/new"`, "Create Pipeline", "Test Flow", "/static/css/styles.css"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("expected rendered page to contain %q", want)
 		}

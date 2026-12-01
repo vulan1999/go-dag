@@ -1,22 +1,38 @@
 package pages
 
 import (
+	"github.com/vulan1999/go-dag/web/assets"
 	"github.com/vulan1999/go-dag/web/components"
 	"github.com/vulan1999/go-dag/web/layouts"
 )
 
+func dagPageTitle(view components.DAGView) string {
+	if view.PipelineID == "" {
+		return "New Pipeline - DAG"
+	}
+	return view.PipelineName + " - DAG"
+}
+
 templ PipelineDAG(view components.DAGView) {
-	@layouts.Base(view.PipelineName + " - DAG") {
+	@layouts.Base(dagPageTitle(view)) {
 		<section>
 			<div class="dag-page-header">
-				<div>
-					<a href="/pipelines" class="back-link">&larr; Back to Pipelines</a>
-					<h1>{ view.PipelineName }</h1>
-					<span class="mono">ID: { view.PipelineID }</span>
-				</div>
+				<a href="/pipelines" class="back-link">&larr; Back to Pipelines</a>
+				if view.PipelineID == "" {
+					<h1>Create Pipeline</h1>
+					<form action="/pipelines" method="POST" class="dag-create-form">
+						<input id="pipeline-name" type="text" name="name" placeholder="Pipeline name (e.g. Daily ETL)" required/>
+						<button type="submit" class="btn btn-primary">Create Pipeline</button>
+					</form>
+				} else {
+					<div>
+						<h1>{ view.PipelineName }</h1>
+						<span class="mono">ID: { view.PipelineID }</span>
+					</div>
+				}
 			</div>
 			@components.DAGWorkspace(view, "")
-			<script src="/static/js/dag.js"></script>
+			<script src={ assets.URL("js/dag.js") }></script>
 		</section>
 	}
 }
