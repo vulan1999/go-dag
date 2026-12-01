@@ -14,6 +14,47 @@ import (
 
 var validIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// DefaultDriver is used when a DB stage config leaves the driver empty.
+const DefaultDriver = "sqlite3"
+
+// DriverOption is a database driver a DB stage can connect with. Name is the
+// database/sql driver name stored in the stage config; Label is for display.
+type DriverOption struct {
+	Name  string
+	Label string
+}
+
+// SupportedDrivers lists the drivers selectable for db_source and db_sink stages.
+var SupportedDrivers = []DriverOption{
+	{Name: "sqlite3", Label: "SQLite3"},
+	{Name: "postgres", Label: "PostgreSQL"},
+	{Name: "sqlserver", Label: "Microsoft SQL Server"},
+	{Name: "mysql", Label: "MySQL"},
+	{Name: "oracle", Label: "Oracle"},
+}
+
+// IsSupportedDriver reports whether name is one of SupportedDrivers.
+func IsSupportedDriver(name string) bool {
+	for _, d := range SupportedDrivers {
+		if d.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeDriver applies the default driver and rejects unsupported ones.
+func normalizeDriver(driver string) (string, error) {
+	driver = strings.TrimSpace(driver)
+	if driver == "" {
+		return DefaultDriver, nil
+	}
+	if !IsSupportedDriver(driver) {
+		return "", fmt.Errorf("%w: unsupported driver %q", ErrInvalidConfig, driver)
+	}
+	return driver, nil
+}
+
 // DBSourceConfig configures reading records from a SQL database.
 type DBSourceConfig struct {
 	Driver  string   `json:"driver"`
@@ -31,9 +72,11 @@ func NewDBSourceStage(raw json.RawMessage) (Stage, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
-	if strings.TrimSpace(cfg.Driver) == "" {
-		cfg.Driver = "sqlite3"
+	driver, err := normalizeDriver(cfg.Driver)
+	if err != nil {
+		return nil, err
 	}
+	cfg.Driver = driver
 	if strings.TrimSpace(cfg.DSN) == "" {
 		return nil, fmt.Errorf("%w: dsn is required", ErrInvalidConfig)
 	}
@@ -111,9 +154,11 @@ func NewDBSinkStage(raw json.RawMessage) (Stage, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
-	if strings.TrimSpace(cfg.Driver) == "" {
-		cfg.Driver = "sqlite3"
+	driver, err := normalizeDriver(cfg.Driver)
+	if err != nil {
+		return nil, err
 	}
+	cfg.Driver = driver
 	if strings.TrimSpace(cfg.DSN) == "" {
 		return nil, fmt.Errorf("%w: dsn is required", ErrInvalidConfig)
 	}

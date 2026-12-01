@@ -111,3 +111,39 @@ func TestDBStages_ConfigValidation(t *testing.T) {
 		t.Errorf("expected ErrInvalidConfig for invalid column name, got %v", err)
 	}
 }
+
+func TestDBStages_Driver(t *testing.T) {
+	t.Run("empty driver defaults to sqlite3", func(t *testing.T) {
+		st, err := NewDBSourceStage(json.RawMessage(`{"dsn":"a.db","query":"SELECT 1"}`))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := st.(*DBSourceStage).cfg.Driver; got != DefaultDriver {
+			t.Errorf("expected default driver %q, got %q", DefaultDriver, got)
+		}
+	})
+
+	t.Run("unsupported driver is rejected", func(t *testing.T) {
+		if _, err := NewDBSourceStage(json.RawMessage(`{"driver":"bogus","dsn":"a.db","query":"SELECT 1"}`)); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("expected ErrInvalidConfig for unsupported source driver, got %v", err)
+		}
+		if _, err := NewDBSinkStage(json.RawMessage(`{"driver":"bogus","dsn":"b.db","table":"users","columns":["id"]}`)); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("expected ErrInvalidConfig for unsupported sink driver, got %v", err)
+		}
+	})
+
+	t.Run("every supported driver is accepted", func(t *testing.T) {
+		for _, d := range SupportedDrivers {
+			raw := json.RawMessage(`{"driver":"` + d.Name + `","dsn":"x","table":"users","columns":["id"]}`)
+			if _, err := NewDBSinkStage(raw); err != nil {
+				t.Errorf("expected driver %q to be accepted, got %v", d.Name, err)
+			}
+			if !IsSupportedDriver(d.Name) {
+				t.Errorf("IsSupportedDriver(%q) = false", d.Name)
+			}
+		}
+		if IsSupportedDriver("") || IsSupportedDriver("SQLITE3") {
+			t.Errorf("expected empty and wrong-case names to be unsupported")
+		}
+	})
+}

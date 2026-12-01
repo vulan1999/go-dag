@@ -1,6 +1,10 @@
 package components
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/vulan1999/go-dag/internal/stage"
+)
 
 type MappingPair struct {
 	Key   string
@@ -42,6 +46,46 @@ templ OutputColumnsInput(value string) {
 	<input id="cfg-columns" type="text" name="columns" value={ value } placeholder="e.g. id, name"/>
 }
 
+// selectedDriver returns the driver to preselect; stages saved without a driver
+// run on the default one.
+func selectedDriver(driver string) string {
+	return defaultString(strings.TrimSpace(driver), stage.DefaultDriver)
+}
+
+// DriverSelect is the database driver dropdown for db_source and db_sink stages.
+// Changing it re-renders only the connection fields for the chosen driver.
+templ DriverSelect(driver string) {
+	<div class="form-group">
+		<label for="cfg-driver">Driver</label>
+		<select
+			id="cfg-driver"
+			name="driver"
+			hx-get="/stages/connection-fields"
+			hx-target="#cfg-connection-fields"
+			hx-swap="innerHTML"
+			hx-trigger="change"
+			hx-include="closest form"
+			required
+		>
+			for _, d := range stage.SupportedDrivers {
+				<option value={ d.Name } selected?={ selectedDriver(driver) == d.Name }>{ d.Label }</option>
+			}
+		</select>
+	</div>
+}
+
+// ConnectionFields renders the connection inputs for a driver. Every driver uses
+// a DSN for now; drivers with host/port/user/password/database fields plug in here.
+templ ConnectionFields(driver string, vals StageConfigValues) {
+	switch selectedDriver(driver) {
+		default:
+			<div class="form-group">
+				<label for="cfg-dsn">DSN (Database Path)</label>
+				<input id="cfg-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. data.sqlite" required/>
+			</div>
+	}
+}
+
 templ StageConfigFields(stageType string, transformedCols []string) {
 	@StageConfigFieldsWithValues(stageType, StageConfigValues{}, transformedCols)
 }
@@ -49,13 +93,9 @@ templ StageConfigFields(stageType string, transformedCols []string) {
 templ StageConfigFieldsWithValues(stageType string, vals StageConfigValues, transformedCols []string) {
 	switch stageType {
 		case "db_source":
-			<div class="form-group">
-				<label for="cfg-driver">Driver</label>
-				<input id="cfg-driver" type="text" name="driver" value={ defaultString(vals.Driver, "sqlite3") } required/>
-			</div>
-			<div class="form-group">
-				<label for="cfg-dsn">DSN (Database Path)</label>
-				<input id="cfg-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. db_a.sqlite" required/>
+			@DriverSelect(vals.Driver)
+			<div id="cfg-connection-fields">
+				@ConnectionFields(vals.Driver, vals)
 			</div>
 			<div class="form-group">
 				<label for="cfg-query">SQL Query</label>
@@ -118,13 +158,9 @@ templ StageConfigFieldsWithValues(stageType string, vals StageConfigValues, tran
 					<span class="mono">{ strings.Join(transformedCols, ", ") }</span>
 				</div>
 			}
-			<div class="form-group">
-				<label for="cfg-driver">Driver</label>
-				<input id="cfg-driver" type="text" name="driver" value={ defaultString(vals.Driver, "sqlite3") } required/>
-			</div>
-			<div class="form-group">
-				<label for="cfg-dsn">DSN (Database Path)</label>
-				<input id="cfg-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. db_b.sqlite" required/>
+			@DriverSelect(vals.Driver)
+			<div id="cfg-connection-fields">
+				@ConnectionFields(vals.Driver, vals)
 			</div>
 			<div class="form-group">
 				<label for="cfg-table">Target Table</label>

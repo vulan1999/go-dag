@@ -493,3 +493,88 @@ func TestHandler_UpdateNode_StagePanel(t *testing.T) {
 		t.Errorf("expected successful save to close the stage panel, got: %s", body)
 	}
 }
+
+func TestHandler_GetConnectionFields(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "/stages/connection-fields?driver=postgres&dsn=db_a.sqlite&query=SELECT+1", nil)
+	rec := httptest.NewRecorder()
+	h.GetConnectionFields(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `name="dsn"`) || !strings.Contains(body, `value="db_a.sqlite"`) {
+		t.Errorf("expected DSN input keeping the typed value, got: %s", body)
+	}
+	if strings.Contains(body, `name="query"`) || strings.Contains(body, `name="driver"`) {
+		t.Errorf("expected only connection fields to be rendered, got: %s", body)
+	}
+}
+
+func TestHandler_UnsupportedDriver_KeepsFormOpen(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	add := url.Values{
+		"id":     {"src_a"},
+		"type":   {"db_source"},
+		"driver": {"bogus"},
+		"dsn":    {"db_a.sqlite"},
+		"query":  {"SELECT id FROM users"},
+	}
+	rec := httptest.NewRecorder()
+	h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", add, map[string]string{"id": "pipe-1"}))
+	body := rec.Body.String()
+	for _, want := range []string{`id="node-add-card"`, `role="alert"`, "Unsupported driver: bogus", `value="src_a"`, "db_a.sqlite"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected failed add to keep form open with %q, got: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `data-node-id="src_a"`) {
+		t.Errorf("stage with unsupported driver must not be added")
+	}
+
+	// Add a valid stage, then try to switch it to an unsupported driver.
+	add.Set("driver", "sqlite3")
+	h.AddNode(httptest.NewRecorder(), postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", add, map[string]string{"id": "pipe-1"}))
+	upd := url.Values{"type": {"db_sink"}, "driver": {"bogus"}, "dsn": {"db_b.sqlite"}, "table": {"users"}, "columns": {"id"}}
+	rec = httptest.NewRecorder()
+	h.UpdateNode(rec, postForm(t, http.MethodPut, "/pipelines/pipe-1/nodes/src_a", upd, map[string]string{"id": "pipe-1", "nodeId": "src_a"}))
+	body = rec.Body.String()
+	for _, want := range []string{`id="node-edit-card"`, "Unsupported driver: bogus", "db_b.sqlite"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected failed update to keep edit form open with %q, got: %s", want, body)
+		}
+	}
+}
+
+func TestHandler_GetNode_LegacyEmptyDriverPrefillsSQLite(t *testing.T) {
+	h, p, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+
+	// A stage saved before the driver dropdown existed, with no driver set.
+	p.Nodes = append(p.Nodes, Node{
+		ID:     "legacy_src",
+		Type:   "db_source",
+		Config: []byte(`{"dsn":"old.sqlite","query":"SELECT id FROM users","columns":["id"]}`),
+	})
+	if err := h.repo.Update(context.Background(), p); err != nil {
+		t.Fatalf("failed to save legacy stage: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/nodes/legacy_src", nil)
+	req.SetPathValue("id", "pipe-1")
+	req.SetPathValue("nodeId", "legacy_src")
+	rec := httptest.NewRecorder()
+	h.GetNode(rec, req)
+
+	body := rec.Body.String()
+	for _, want := range []string{`value="sqlite3" selected`, `value="old.sqlite"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected legacy stage edit form to contain %q, got: %s", want, body)
+		}
+	}
+}

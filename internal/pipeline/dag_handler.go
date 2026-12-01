@@ -313,6 +313,12 @@ func buildStageConfigFromForm(nodeType string, r *http.Request) (json.RawMessage
 		return json.RawMessage(rawConfig), nil
 	}
 
+	if nodeType == "db_source" || nodeType == "db_sink" {
+		if driver := strings.TrimSpace(r.FormValue("driver")); driver != "" && !stage.IsSupportedDriver(driver) {
+			return nil, fmt.Errorf("Unsupported driver: %s", driver)
+		}
+	}
+
 	switch nodeType {
 	case "db_source":
 		cols := parseCommaList(r.FormValue("columns"))
@@ -399,6 +405,20 @@ func (h *Handler) GetSQLColumns(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_ = components.OutputColumnsInput(strings.Join(cols, ", ")).Render(r.Context(), w)
+}
+
+// GetConnectionFields renders the connection inputs for the selected driver,
+// keeping the DSN already typed in the form.
+func (h *Handler) GetConnectionFields(w http.ResponseWriter, r *http.Request) {
+	driver := strings.TrimSpace(r.URL.Query().Get("driver"))
+	vals := components.StageConfigValues{
+		Driver: driver,
+		DSN:    strings.TrimSpace(r.URL.Query().Get("dsn")),
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = components.ConnectionFields(driver, vals).Render(r.Context(), w)
 }
 
 func (h *Handler) GetStageConfigFields(w http.ResponseWriter, r *http.Request) {

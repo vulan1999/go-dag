@@ -108,3 +108,84 @@ func TestStageConfigFields_Render(t *testing.T) {
 		}
 	})
 }
+
+func TestDriverSelect_Render(t *testing.T) {
+	render := func(t *testing.T, driver string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := DriverSelect(driver).Render(context.Background(), &buf); err != nil {
+			t.Fatalf("failed to render driver select: %v", err)
+		}
+		return buf.String()
+	}
+
+	t.Run("lists every supported driver and swaps connection fields", func(t *testing.T) {
+		html := render(t, "")
+		for _, want := range []string{
+			`<select id="cfg-driver" name="driver"`,
+			`hx-get="/stages/connection-fields"`,
+			`hx-target="#cfg-connection-fields"`,
+			`value="sqlite3"`, ">SQLite3<",
+			`value="postgres"`, ">PostgreSQL<",
+			`value="sqlserver"`, ">Microsoft SQL Server<",
+			`value="mysql"`, ">MySQL<",
+			`value="oracle"`, ">Oracle<",
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("expected driver select to contain %q, got: %s", want, html)
+			}
+		}
+		if got := strings.Count(html, "<option"); got != 5 {
+			t.Errorf("expected 5 driver options, got %d", got)
+		}
+	})
+
+	t.Run("empty driver preselects sqlite3", func(t *testing.T) {
+		html := render(t, "")
+		if !strings.Contains(html, `value="sqlite3" selected`) {
+			t.Errorf("expected sqlite3 to be preselected, got: %s", html)
+		}
+		if strings.Count(html, "selected") != 1 {
+			t.Errorf("expected exactly one selected option, got: %s", html)
+		}
+	})
+
+	t.Run("saved driver is preselected", func(t *testing.T) {
+		html := render(t, "mysql")
+		if !strings.Contains(html, `value="mysql" selected`) || strings.Contains(html, `value="sqlite3" selected`) {
+			t.Errorf("expected mysql to be preselected, got: %s", html)
+		}
+	})
+}
+
+func TestConnectionFields_Render(t *testing.T) {
+	for _, driver := range []string{"", "sqlite3", "postgres"} {
+		var buf bytes.Buffer
+		if err := ConnectionFields(driver, StageConfigValues{DSN: "db_a.sqlite"}).Render(context.Background(), &buf); err != nil {
+			t.Fatalf("failed to render connection fields: %v", err)
+		}
+		html := buf.String()
+		if !strings.Contains(html, `name="dsn"`) || !strings.Contains(html, `value="db_a.sqlite"`) {
+			t.Errorf("driver %q: expected DSN input with typed value, got: %s", driver, html)
+		}
+	}
+}
+
+func TestStageConfigFields_DBStagesUseDriverSelect(t *testing.T) {
+	for _, stageType := range []string{"db_source", "db_sink"} {
+		var buf bytes.Buffer
+		vals := StageConfigValues{Driver: "postgres", DSN: "x"}
+		if err := StageConfigFieldsWithValues(stageType, vals, nil).Render(context.Background(), &buf); err != nil {
+			t.Fatalf("failed to render %s fields: %v", stageType, err)
+		}
+		html := buf.String()
+		for _, want := range []string{`<select id="cfg-driver"`, `value="postgres" selected`, `id="cfg-connection-fields"`, `name="dsn"`} {
+			if !strings.Contains(html, want) {
+				t.Errorf("%s: expected %q, got: %s", stageType, want, html)
+			}
+		}
+		if strings.Contains(html, `<input id="cfg-driver"`) {
+			t.Errorf("%s: driver must no longer be a free-text input", stageType)
+		}
+	}
+}
