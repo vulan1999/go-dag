@@ -6,6 +6,7 @@ name: Go
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "main" ]
 
@@ -17,7 +18,7 @@ jobs:
     - uses: actions/checkout@v4
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v5
       with:
         go-version: '1.26'
 
@@ -26,3 +27,76 @@ jobs:
 
     - name: Test
       run: go test -v ./...
+
+  # Builds release binaries natively on each OS (go-sqlite3 needs CGO,
+  # so cross-compiling from a single runner is not possible).
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-amd64
+            ext: ""
+          - os: macos-latest
+            target: darwin-arm64
+            ext: ""
+          - os: windows-latest
+            target: windows-amd64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.26'
+
+    - name: Build binary
+      shell: bash
+      env:
+        CGO_ENABLED: "1"
+      run: |
+        DIST="go-dag-${{ github.ref_name }}-${{ matrix.target }}"
+        mkdir -p "$DIST/web"
+        go build -trimpath -ldflags "-s -w" -o "$DIST/go-dag${{ matrix.ext }}" ./cmd/server
+        cp -r web/static "$DIST/web/static"
+        cp README.md "$DIST/"
+        echo "DIST=$DIST" >> "$GITHUB_ENV"
+
+    - name: Archive (Linux/macOS)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: tar -czf "$DIST.tar.gz" "$DIST"
+
+    - name: Archive (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: Compress-Archive -Path "$env:DIST" -DestinationPath "$env:DIST.zip"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.target }}
+        path: |
+          ${{ env.DIST }}.tar.gz
+          ${{ env.DIST }}.zip
+        if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Publish GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: dist/*
+        generate_release_notes: true
