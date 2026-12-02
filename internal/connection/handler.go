@@ -81,6 +81,11 @@ func formValues(r *http.Request) components.ConnectionFormValues {
 	if vals.Driver == "" {
 		vals.Driver = DefaultDriver
 	}
+	if vals.Port == "" {
+		if port := DefaultPort(vals.Driver); port != 0 && UsesNetworkFields(vals.Driver) {
+			vals.Port = strconv.Itoa(port)
+		}
+	}
 	return vals
 }
 

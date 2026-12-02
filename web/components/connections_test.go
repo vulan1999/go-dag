@@ -33,15 +33,39 @@ func TestDriverSelect_Render(t *testing.T) {
 }
 
 func TestConnectionFields_Render(t *testing.T) {
-	for _, driver := range []string{"sqlite3", "postgres", ""} {
+	render := func(t *testing.T, vals ConnectionFormValues) string {
+		t.Helper()
 		var buf bytes.Buffer
-		if err := ConnectionFields(ConnectionFormValues{Driver: driver, DSN: "a.sqlite"}).Render(context.Background(), &buf); err != nil {
+		if err := ConnectionFields(vals).Render(context.Background(), &buf); err != nil {
 			t.Fatalf("render: %v", err)
 		}
-		html := buf.String()
+		return buf.String()
+	}
+
+	for _, driver := range []string{"sqlite3", ""} {
+		html := render(t, ConnectionFormValues{Driver: driver, DSN: "a.sqlite"})
 		if !strings.Contains(html, `name="dsn"`) || !strings.Contains(html, `value="a.sqlite"`) {
 			t.Errorf("driver %q: expected DSN input with typed value, got: %s", driver, html)
 		}
+		if strings.Contains(html, `name="host"`) {
+			t.Errorf("driver %q: unexpected network fields", driver)
+		}
+	}
+
+	html := render(t, ConnectionFormValues{Driver: "postgres", Host: "db.local", Port: "5432", Username: "etl", Password: "secret", Database: "dw"})
+	for _, want := range []string{
+		`name="host" value="db.local"`,
+		`type="number" name="port" value="5432"`,
+		`name="username" value="etl"`,
+		`type="password" name="password" value="secret" autocomplete="new-password"`,
+		`name="database" value="dw"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("postgres: expected %q, got: %s", want, html)
+		}
+	}
+	if strings.Contains(html, `name="dsn"`) {
+		t.Errorf("postgres must not show the DSN input")
 	}
 }
 

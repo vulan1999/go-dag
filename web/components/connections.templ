@@ -53,11 +53,31 @@ templ DriverSelect(drivers []DriverOption, driver string) {
 	</div>
 }
 
-// ConnectionFields renders the connection inputs for the selected driver.
-// Every driver uses a DSN for now; drivers with host/port/username/password/
-// database fields plug in here.
+// ConnectionFields renders the connection inputs for the selected driver:
+// host, port, username, password and database for network drivers, or a DSN.
 templ ConnectionFields(vals ConnectionFormValues) {
 	switch vals.Driver {
+		case "postgres":
+			<div class="form-group">
+				<label for="conn-host">Host</label>
+				<input id="conn-host" type="text" name="host" value={ vals.Host } placeholder="e.g. localhost" required/>
+			</div>
+			<div class="form-group">
+				<label for="conn-port">Port</label>
+				<input id="conn-port" type="number" name="port" value={ vals.Port } min="1" max="65535" required/>
+			</div>
+			<div class="form-group">
+				<label for="conn-username">Username</label>
+				<input id="conn-username" type="text" name="username" value={ vals.Username } autocomplete="off" required/>
+			</div>
+			<div class="form-group">
+				<label for="conn-password">Password</label>
+				<input id="conn-password" type="password" name="password" value={ vals.Password } autocomplete="new-password"/>
+			</div>
+			<div class="form-group">
+				<label for="conn-database">Database</label>
+				<input id="conn-database" type="text" name="database" value={ vals.Database } placeholder="e.g. warehouse" required/>
+			</div>
 		default:
 			<div class="form-group">
 				<label for="conn-dsn">DSN (Database Path)</label>

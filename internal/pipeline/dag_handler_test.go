@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vulan1999/go-dag/internal/connection"
 )
@@ -733,5 +734,46 @@ func TestHandler_GetSQLColumns_SavedConnection(t *testing.T) {
 	h.GetSQLColumns(rec, req)
 	if !strings.Contains(rec.Body.String(), `value="id, email"`) {
 		t.Errorf("expected columns detected through the saved connection, got: %s", rec.Body.String())
+	}
+}
+
+func TestHandler_StageWithPostgresConnection(t *testing.T) {
+	h, _, cleanup := setupDAGTestHandler(t)
+	defer cleanup()
+	// Port 1 on localhost refuses connections, so nothing here reaches a server.
+	saveTestConnection(t, h, connection.Connection{ID: "pg", Name: "Warehouse", Driver: "postgres", Host: "127.0.0.1", Port: 1, Username: "etl", Password: "secret", Database: "dw"})
+	pipePath := map[string]string{"id": "pipe-1"}
+
+	req := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/stages/new", nil)
+	req.SetPathValue("id", "pipe-1")
+	rec := httptest.NewRecorder()
+	h.NewStageForm(rec, req)
+	if !strings.Contains(rec.Body.String(), `<option value="pg">Warehouse (PostgreSQL)</option>`) {
+		t.Errorf("expected PostgreSQL connection in the dropdown, got: %s", rec.Body.String())
+	}
+
+	for _, form := range []url.Values{
+		{"id": {"src"}, "type": {"db_source"}, "connection_id": {"pg"}, "query": {"SELECT id, name FROM users"}},
+		{"id": {"dst"}, "type": {"db_sink"}, "connection_id": {"pg"}, "table": {"users_out"}, "columns": {"id, name"}},
+	} {
+		rec := httptest.NewRecorder()
+		h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", form, pipePath))
+		if strings.Contains(rec.Body.String(), `role="alert"`) {
+			t.Errorf("unexpected error adding %s: %s", form.Get("id"), rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `data-node-id="`+form.Get("id")+`"`) {
+			t.Errorf("expected stage %s on the canvas", form.Get("id"))
+		}
+	}
+
+	// Column detection against an unreachable PostgreSQL fails quietly.
+	start := time.Now()
+	rec = httptest.NewRecorder()
+	h.GetSQLColumns(rec, httptest.NewRequest(http.MethodGet, "/stages/sql-columns?connection_id=pg&query="+url.QueryEscape("SELECT * FROM users"), nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="columns" value=""`) {
+		t.Errorf("expected empty columns input, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("column detection took %v; expected it to give up quickly", elapsed)
 	}
 }

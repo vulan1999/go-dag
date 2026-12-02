@@ -202,18 +202,7 @@ func (s *DBSinkStage) Execute(ctx context.Context, inputs []Record) ([]Record, e
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	placeholders := make([]string, len(s.cfg.Columns))
-	for i := range placeholders {
-		placeholders[i] = "?"
-	}
-	query := fmt.Sprintf(
-		"INSERT INTO %s (%s) VALUES (%s)",
-		s.cfg.Table,
-		strings.Join(s.cfg.Columns, ", "),
-		strings.Join(placeholders, ", "),
-	)
-
-	stmt, err := tx.PrepareContext(ctx, query)
+	stmt, err := tx.PrepareContext(ctx, insertStatement(s.conn.Driver, s.cfg.Table, s.cfg.Columns))
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare insert statement: %w", err)
 	}
@@ -239,4 +228,30 @@ func (s *DBSinkStage) Execute(ctx context.Context, inputs []Record) ([]Record, e
 	}
 
 	return out, nil
+}
+
+// placeholder returns the bind parameter for the n-th value (1-based) in the
+// style the driver expects.
+func placeholder(driver string, n int) string {
+	switch driver {
+	case "postgres":
+		return fmt.Sprintf("$%d", n)
+	default:
+		return "?"
+	}
+}
+
+// insertStatement builds the INSERT used by db_sink. Table and column names
+// are validated identifiers, so they are safe to inline.
+func insertStatement(driver, table string, columns []string) string {
+	placeholders := make([]string, len(columns))
+	for i := range placeholders {
+		placeholders[i] = placeholder(driver, i+1)
+	}
+	return fmt.Sprintf(
+		"INSERT INTO %s (%s) VALUES (%s)",
+		table,
+		strings.Join(columns, ", "),
+		strings.Join(placeholders, ", "),
+	)
 }

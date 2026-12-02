@@ -203,3 +203,86 @@ func TestHandler_EditForm_NotFound(t *testing.T) {
 		t.Errorf("expected 404, got %d", rec.Code)
 	}
 }
+
+func TestHandler_Postgres(t *testing.T) {
+	h, repo := setupTestHandler(t, nil)
+	ctx := context.Background()
+
+	// Switching the driver to PostgreSQL shows the network fields with the default port.
+	rec := httptest.NewRecorder()
+	h.Fields(rec, httptest.NewRequest(http.MethodGet, "/connections/fields?driver=postgres&dsn=a.sqlite", nil))
+	body := rec.Body.String()
+	for _, want := range []string{`name="host"`, `name="port" value="5432"`, `name="username"`, `type="password" name="password"`, `name="database"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected %q, got: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `name="dsn"`) {
+		t.Errorf("PostgreSQL must not show the DSN input")
+	}
+
+	// Typed values survive switching back and forth.
+	rec = httptest.NewRecorder()
+	h.Fields(rec, httptest.NewRequest(http.MethodGet, "/connections/fields?driver=postgres&host=db.local&port=6543", nil))
+	if !strings.Contains(rec.Body.String(), `value="db.local"`) || !strings.Contains(rec.Body.String(), `value="6543"`) {
+		t.Errorf("expected typed host/port to be kept, got: %s", rec.Body.String())
+	}
+
+	// Validation keeps the form open with the typed values.
+	bad := url.Values{"name": {"PG"}, "driver": {"postgres"}, "host": {"db.local"}, "port": {"5432"}, "username": {"etl"}}
+	rec = httptest.NewRecorder()
+	h.Create(rec, formRequest(http.MethodPost, "/connections", bad, ""))
+	body = rec.Body.String()
+	for _, want := range []string{`role="alert"`, "Database is required", `value="db.local"`, `value="etl"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected %q in re-shown form, got: %s", want, body)
+		}
+	}
+	bad.Set("database", "dw")
+	bad.Set("port", "99999")
+	rec = httptest.NewRecorder()
+	h.Create(rec, formRequest(http.MethodPost, "/connections", bad, ""))
+	if !strings.Contains(rec.Body.String(), "Port must be a number between 1 and 65535") {
+		t.Errorf("expected port range error, got: %s", rec.Body.String())
+	}
+
+	// A valid connection is saved without a DSN; the list shows no password.
+	good := url.Values{"name": {"PG"}, "driver": {"postgres"}, "dsn": {"stale.sqlite"}, "host": {"db.local"}, "username": {"etl"}, "password": {"s3cr@t"}, "database": {"dw"}}
+	rec = httptest.NewRecorder()
+	h.Create(rec, formRequest(http.MethodPost, "/connections", good, ""))
+	body = rec.Body.String()
+	if strings.Contains(body, `role="alert"`) {
+		t.Fatalf("unexpected error: %s", body)
+	}
+	if !strings.Contains(body, "PostgreSQL") || !strings.Contains(body, "db.local:5432/dw") || strings.Contains(body, "s3cr@t") {
+		t.Errorf("expected list with driver and password-free target, got: %s", body)
+	}
+	list, _ := repo.List(ctx)
+	if len(list) != 1 {
+		t.Fatalf("expected one connection, got %d", len(list))
+	}
+	got := list[0]
+	if got.Driver != "postgres" || got.Host != "db.local" || got.Port != 5432 || got.Username != "etl" || got.Password != "s3cr@t" || got.Database != "dw" || got.DSN != "" {
+		t.Errorf("unexpected saved connection: %+v", got)
+	}
+
+	// The Edit form prefills every field.
+	req := httptest.NewRequest(http.MethodGet, "/connections/"+got.ID, nil)
+	req.SetPathValue("id", got.ID)
+	rec = httptest.NewRecorder()
+	h.EditForm(rec, req)
+	body = rec.Body.String()
+	for _, want := range []string{`<option value="postgres" selected>`, `value="db.local"`, `value="5432"`, `value="etl"`, `value="s3cr@t"`, `value="dw"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected edit form to contain %q, got: %s", want, body)
+		}
+	}
+
+	// Switching the saved connection back to sqlite3 drops the network fields.
+	back := url.Values{"name": {"PG"}, "driver": {"sqlite3"}, "dsn": {"local.sqlite"}, "host": {"db.local"}, "password": {"s3cr@t"}}
+	h.Update(httptest.NewRecorder(), formRequest(http.MethodPut, "/connections/"+got.ID, back, got.ID))
+	got, _ = repo.GetByID(ctx, got.ID)
+	if got.Driver != "sqlite3" || got.DSN != "local.sqlite" || got.Host != "" || got.Password != "" || got.Port != 0 {
+		t.Errorf("expected sqlite3 connection without network fields, got %+v", got)
+	}
+}
