@@ -68,7 +68,7 @@ func Base(title string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\"></script></head><body><header role=\"banner\"><a href=\"/\" class=\"site-logo\">Flow</a><nav role=\"navigation\" aria-label=\"Main navigation\"><a href=\"/\">Home</a> <a href=\"/pipelines\">Pipelines</a></nav></header><main role=\"main\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "\"></script></head><body><header role=\"banner\"><a href=\"/\" class=\"site-logo\">Flow</a><nav role=\"navigation\" aria-label=\"Main navigation\"><a href=\"/\">Home</a> <a href=\"/pipelines\">Pipelines</a> <a href=\"/connections\">Connections</a></nav></header><main role=\"main\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

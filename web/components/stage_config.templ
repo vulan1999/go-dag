@@ -7,9 +7,26 @@ type MappingPair struct {
 	Value string
 }
 
+// ConnectionOption is a saved connection selectable in a db_source / db_sink
+// stage form.
+type ConnectionOption struct {
+	ID          string
+	Name        string
+	DriverLabel string
+}
+
+// LegacyConnectionValue is the Connection dropdown value that keeps the inline
+// driver + DSN of a stage saved before saved connections existed.
+const LegacyConnectionValue = "__legacy__"
+
 type StageConfigValues struct {
-	Driver      string
-	DSN         string
+	// ConnectionID is the saved connection the stage uses. Empty with a DSN
+	// means a legacy inline connection (Driver + DSN).
+	ConnectionID string
+	Driver       string
+	DSN          string
+	// ConnectionOptions are the saved connections offered in the dropdown.
+	ConnectionOptions []ConnectionOption
 	Query       string
 	Columns     string
 	RenamePairs []MappingPair
@@ -42,6 +59,42 @@ templ OutputColumnsInput(value string) {
 	<input id="cfg-columns" type="text" name="columns" value={ value } placeholder="e.g. id, name"/>
 }
 
+// usesLegacyConnection reports whether the stage still uses an inline
+// driver + DSN instead of a saved connection.
+func usesLegacyConnection(vals StageConfigValues) bool {
+	return strings.TrimSpace(vals.ConnectionID) == "" && strings.TrimSpace(vals.DSN) != ""
+}
+
+func legacyConnectionLabel(vals StageConfigValues) string {
+	return "Legacy: " + defaultString(vals.Driver, "sqlite3") + " · " + vals.DSN
+}
+
+// ConnectionSelect picks the saved connection a db_source / db_sink stage uses.
+templ ConnectionSelect(vals StageConfigValues) {
+	<div class="form-group">
+		<div class="mapping-header">
+			<label for="cfg-connection">Connection</label>
+			<a href="/connections" target="_blank" rel="noopener" class="btn btn-sm">Manage connections</a>
+		</div>
+		<select id="cfg-connection" name="connection_id" required>
+			if usesLegacyConnection(vals) {
+				<option value={ LegacyConnectionValue } selected>{ legacyConnectionLabel(vals) }</option>
+			} else {
+				<option value="" disabled selected?={ vals.ConnectionID == "" }>Select a connection</option>
+			}
+			for _, c := range vals.ConnectionOptions {
+				<option value={ c.ID } selected?={ c.ID == vals.ConnectionID }>{ c.Name } ({ c.DriverLabel })</option>
+			}
+		</select>
+		if usesLegacyConnection(vals) {
+			<input type="hidden" name="driver" value={ vals.Driver }/>
+			<input type="hidden" name="dsn" value={ vals.DSN }/>
+		} else if len(vals.ConnectionOptions) == 0 {
+			<p class="muted">No saved connections yet. <a href="/connections" target="_blank" rel="noopener">Create one</a>, then reopen this form.</p>
+		}
+	</div>
+}
+
 templ StageConfigFields(stageType string, transformedCols []string) {
 	@StageConfigFieldsWithValues(stageType, StageConfigValues{}, transformedCols)
 }
@@ -49,14 +102,7 @@ templ StageConfigFields(stageType string, transformedCols []string) {
 templ StageConfigFieldsWithValues(stageType string, vals StageConfigValues, transformedCols []string) {
 	switch stageType {
 		case "db_source":
-			<div class="form-group">
-				<label for="cfg-driver">Driver</label>
-				<input id="cfg-driver" type="text" name="driver" value={ defaultString(vals.Driver, "sqlite3") } required/>
-			</div>
-			<div class="form-group">
-				<label for="cfg-dsn">DSN (Database Path)</label>
-				<input id="cfg-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. db_a.sqlite" required/>
-			</div>
+			@ConnectionSelect(vals)
 			<div class="form-group">
 				<label for="cfg-query">SQL Query</label>
 				<textarea
@@ -118,14 +164,7 @@ templ StageConfigFieldsWithValues(stageType string, vals StageConfigValues, tran
 					<span class="mono">{ strings.Join(transformedCols, ", ") }</span>
 				</div>
 			}
-			<div class="form-group">
-				<label for="cfg-driver">Driver</label>
-				<input id="cfg-driver" type="text" name="driver" value={ defaultString(vals.Driver, "sqlite3") } required/>
-			</div>
-			<div class="form-group">
-				<label for="cfg-dsn">DSN (Database Path)</label>
-				<input id="cfg-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. db_b.sqlite" required/>
-			</div>
+			@ConnectionSelect(vals)
 			<div class="form-group">
 				<label for="cfg-table">Target Table</label>
 				<input id="cfg-table" type="text" name="table" value={ vals.Table } placeholder="e.g. target_users" required/>

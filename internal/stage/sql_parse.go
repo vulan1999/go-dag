@@ -2,10 +2,12 @@ package stage
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"strings"
+	"time"
 	"unicode"
+
+	"github.com/vulan1999/go-dag/internal/connection"
 )
 
 // ParseSelectColumns extracts output column names/aliases from the outermost
@@ -61,31 +63,50 @@ func ParseSelectColumns(query string) []string {
 	return cols
 }
 
-// IntrospectQueryColumns inspects output column names by executing the query
-// with LIMIT 0. For sqlite3 file DSNs, it skips execution if the file does not
-// exist yet so it never creates stray empty database files.
-func IntrospectQueryColumns(ctx context.Context, driver, dsn, query string) ([]string, error) {
-	if strings.TrimSpace(driver) == "" {
-		driver = "sqlite3"
+// introspectTimeout bounds column detection, which runs while the user types,
+// so an unreachable database cannot hang the form.
+const introspectTimeout = 3 * time.Second
+
+// emptyResultQuery wraps a query so it returns its columns but no rows, in the
+// syntax the driver accepts.
+func emptyResultQuery(driver, query string) string {
+	switch driver {
+	case "sqlserver":
+		return "SELECT TOP 0 * FROM (" + query + ") AS q"
+	case "oracle":
+		// Oracle has no LIMIT and does not allow AS before a table alias.
+		return "SELECT * FROM (" + query + ") q WHERE 1 = 0"
+	default:
+		return "SELECT * FROM (" + query + ") AS q LIMIT 0"
 	}
-	dsn = strings.TrimSpace(dsn)
-	query = strings.TrimRight(strings.TrimSpace(query), "; \t\r\n")
-	if dsn == "" || query == "" {
+}
+
+// IntrospectQueryColumns inspects output column names by executing a query
+// that returns no rows (see emptyResultQuery). For sqlite3 file DSNs, it
+// skips execution if the file does not exist yet so it never creates stray
+// empty database files.
+func IntrospectQueryColumns(ctx context.Context, conn connection.Connection, query string) ([]string, error) {
+	conn.Normalize()
+	query = trimQuery(query)
+	if conn.DataSourceName() == "" || query == "" {
 		return nil, nil
 	}
-	if driver == "sqlite3" && dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
-		if _, err := os.Stat(dsn); err != nil {
+	if conn.Driver == "sqlite3" && conn.DSN != ":memory:" && !strings.HasPrefix(conn.DSN, "file:") {
+		if _, err := os.Stat(conn.DSN); err != nil {
 			return nil, err
 		}
 	}
 
-	db, err := sql.Open(driver, dsn)
+	db, err := conn.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx, "SELECT * FROM ("+query+") LIMIT 0")
+	ctx, cancel := context.WithTimeout(ctx, introspectTimeout)
+	defer cancel()
+
+	rows, err := db.QueryContext(ctx, emptyResultQuery(conn.Driver, query))
 	if err != nil {
 		return nil, err
 	}

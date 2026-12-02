@@ -208,3 +208,25 @@ func (r *SQLiteRepository) Delete(ctx context.Context, id string) error {
 
 	return nil
 }
+
+// PipelinesUsingConnection returns the names of the pipelines with at least
+// one stage that references the saved connection.
+func PipelinesUsingConnection(ctx context.Context, repo Repository, connectionID string) ([]string, error) {
+	pipelines, err := repo.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0)
+	for _, p := range pipelines {
+		for _, n := range p.Nodes {
+			var cfg struct {
+				ConnectionID string `json:"connection_id"`
+			}
+			if json.Unmarshal(n.Config, &cfg) == nil && cfg.ConnectionID == connectionID {
+				names = append(names, p.Name)
+				break
+			}
+		}
+	}
+	return names, nil
+}

@@ -19,6 +19,8 @@ func setupTestDB(t *testing.T) (*SQLiteRepository, func()) {
 	if err != nil {
 		t.Fatalf("failed to open in-memory sqlite db: %v", err)
 	}
+	// One connection so every repository on this db sees the same in-memory database.
+	db.SetMaxOpenConns(1)
 
 	repo, err := NewSQLiteRepository(db)
 	if err != nil {
@@ -217,5 +219,40 @@ func TestSQLiteRepository_Delete(t *testing.T) {
 	// Delete non-existing
 	if err := repo.Delete(ctx, "non-existing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound when deleting non-existing pipeline, got %v", err)
+	}
+}
+
+func TestPipelinesUsingConnection(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, p := range []*Pipeline{
+		{ID: "p-1", Name: "Uses twice", Nodes: []Node{
+			{ID: "a", Type: "db_source", Config: json.RawMessage(`{"connection_id":"c-1","query":"SELECT 1"}`)},
+			{ID: "b", Type: "db_sink", Config: json.RawMessage(`{"connection_id":"c-1","table":"t","columns":["id"]}`)},
+		}},
+		{ID: "p-2", Name: "Other connection", Nodes: []Node{
+			{ID: "a", Type: "db_source", Config: json.RawMessage(`{"connection_id":"c-2","query":"SELECT 1"}`)},
+		}},
+		{ID: "p-3", Name: "Legacy inline", Nodes: []Node{
+			{ID: "a", Type: "db_source", Config: json.RawMessage(`{"driver":"sqlite3","dsn":"a.db","query":"SELECT 1"}`)},
+			{ID: "b", Type: "transform", Config: json.RawMessage(`{}`)},
+		}},
+	} {
+		if err := repo.Create(ctx, p); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+	}
+
+	got, err := PipelinesUsingConnection(ctx, repo, "c-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(got, []string{"Uses twice"}) {
+		t.Errorf("expected [Uses twice], got %v", got)
+	}
+	if got, _ := PipelinesUsingConnection(ctx, repo, "unused"); len(got) != 0 {
+		t.Errorf("expected no pipelines for an unused connection, got %v", got)
 	}
 }

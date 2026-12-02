@@ -14,7 +14,7 @@ func TestStageConfigFields_Render(t *testing.T) {
 			t.Fatalf("failed to render db_source fields: %v", err)
 		}
 		html := buf.String()
-		for _, want := range []string{`name="driver"`, `name="dsn"`, `name="query"`, `name="columns"`} {
+		for _, want := range []string{`name="connection_id"`, `name="query"`, `name="columns"`} {
 			if !strings.Contains(html, want) {
 				t.Errorf("expected HTML to contain %q", want)
 			}
@@ -107,4 +107,85 @@ func TestStageConfigFields_Render(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestConnectionSelect_Render(t *testing.T) {
+	render := func(t *testing.T, vals StageConfigValues) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := ConnectionSelect(vals).Render(context.Background(), &buf); err != nil {
+			t.Fatalf("failed to render connection select: %v", err)
+		}
+		return buf.String()
+	}
+	opts := []ConnectionOption{
+		{ID: "c-1", Name: "Main", DriverLabel: "SQLite3"},
+		{ID: "c-2", Name: "Warehouse", DriverLabel: "PostgreSQL"},
+	}
+
+	t.Run("lists saved connections with a placeholder", func(t *testing.T) {
+		html := render(t, StageConfigValues{ConnectionOptions: opts})
+		for _, want := range []string{
+			`<select id="cfg-connection" name="connection_id" required>`,
+			`<option value="" disabled selected>Select a connection</option>`,
+			`<option value="c-1">Main (SQLite3)</option>`,
+			`<option value="c-2">Warehouse (PostgreSQL)</option>`,
+			`href="/connections"`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("expected %q, got: %s", want, html)
+			}
+		}
+		if strings.Contains(html, `name="driver"`) || strings.Contains(html, `name="dsn"`) {
+			t.Errorf("a stage with a saved connection must not carry inline driver/dsn inputs")
+		}
+	})
+
+	t.Run("preselects the saved connection", func(t *testing.T) {
+		html := render(t, StageConfigValues{ConnectionID: "c-2", ConnectionOptions: opts})
+		if !strings.Contains(html, `<option value="c-2" selected>`) {
+			t.Errorf("expected c-2 to be preselected, got: %s", html)
+		}
+		if strings.Contains(html, `value="" disabled selected`) {
+			t.Errorf("placeholder must not be selected when a connection is chosen")
+		}
+	})
+
+	t.Run("legacy inline connection is kept as an option", func(t *testing.T) {
+		html := render(t, StageConfigValues{DSN: "old.sqlite", ConnectionOptions: opts})
+		for _, want := range []string{
+			`<option value="__legacy__" selected>Legacy: sqlite3 · old.sqlite</option>`,
+			`<input type="hidden" name="driver" value="">`,
+			`<input type="hidden" name="dsn" value="old.sqlite">`,
+			`<option value="c-1">Main (SQLite3)</option>`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("expected %q, got: %s", want, html)
+			}
+		}
+	})
+
+	t.Run("no saved connections shows a hint", func(t *testing.T) {
+		html := render(t, StageConfigValues{})
+		if !strings.Contains(html, "No saved connections yet") {
+			t.Errorf("expected empty-state hint, got: %s", html)
+		}
+	})
+}
+
+func TestStageConfigFields_DBStagesUseConnectionSelect(t *testing.T) {
+	for _, stageType := range []string{"db_source", "db_sink"} {
+		var buf bytes.Buffer
+		vals := StageConfigValues{ConnectionID: "c-1", ConnectionOptions: []ConnectionOption{{ID: "c-1", Name: "Main", DriverLabel: "SQLite3"}}}
+		if err := StageConfigFieldsWithValues(stageType, vals, nil).Render(context.Background(), &buf); err != nil {
+			t.Fatalf("failed to render %s fields: %v", stageType, err)
+		}
+		html := buf.String()
+		if !strings.Contains(html, `<option value="c-1" selected>`) {
+			t.Errorf("%s: expected the saved connection to be preselected, got: %s", stageType, html)
+		}
+		if strings.Contains(html, `id="cfg-driver"`) || strings.Contains(html, `id="cfg-dsn"`) {
+			t.Errorf("%s: driver and DSN inputs belong to the connection form now", stageType)
+		}
+	}
 }

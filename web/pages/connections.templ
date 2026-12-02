@@ -1,0 +1,18 @@
+package pages
+
+import (
+	"github.com/vulan1999/go-dag/web/components"
+	"github.com/vulan1999/go-dag/web/layouts"
+)
+
+templ Connections(conns []components.ConnectionView) {
+	@layouts.Base("Connections") {
+		<section>
+			<div class="page-header">
+				<h1>Connections</h1>
+			</div>
+			<p class="muted">Saved database connections that db_source and db_sink stages can use.</p>
+			@components.ConnectionsWorkspace(conns, "", nil)
+		</section>
+	}
+}

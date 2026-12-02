@@ -13,6 +13,7 @@ import (
 
 	"github.com/joho/godotenv"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/vulan1999/go-dag/internal/connection"
 	"github.com/vulan1999/go-dag/internal/pipeline"
 	"github.com/vulan1999/go-dag/internal/server"
 )
@@ -46,7 +47,12 @@ func main() {
 		log.Fatalf("Failed to initialize pipeline repository: %v", err)
 	}
 
-	server := server.New(":"+serverPort, pipelineRepo)
+	connectionRepo, err := connection.NewSQLiteRepository(db)
+	if err != nil {
+		log.Fatalf("Failed to initialize connection repository: %v", err)
+	}
+
+	server := server.New(":"+serverPort, pipelineRepo, connectionRepo)
 
 	go func() {
 		log.Printf("Listening on port :%s", serverPort)

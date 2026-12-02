@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/vulan1999/go-dag/internal/connection"
 	"github.com/vulan1999/go-dag/web/components"
 	"github.com/vulan1999/go-dag/web/pages"
 )
@@ -19,11 +20,14 @@ type CreatePipelineRequest struct {
 }
 
 type Handler struct {
-	repo Repository
+	repo  Repository
+	conns connection.Repository
 }
 
-func NewHandler(repo Repository) *Handler {
-	return &Handler{repo: repo}
+// NewHandler creates the pipeline handler. conns provides the saved
+// connections db_source / db_sink stages can use; it may be nil.
+func NewHandler(repo Repository, conns connection.Repository) *Handler {
+	return &Handler{repo: repo, conns: conns}
 }
 
 func isHTMX(r *http.Request) bool {
