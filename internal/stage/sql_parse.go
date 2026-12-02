@@ -67,12 +67,27 @@ func ParseSelectColumns(query string) []string {
 // so an unreachable database cannot hang the form.
 const introspectTimeout = 3 * time.Second
 
-// IntrospectQueryColumns inspects output column names by executing the query
-// with LIMIT 0. For sqlite3 file DSNs, it skips execution if the file does not
-// exist yet so it never creates stray empty database files.
+// emptyResultQuery wraps a query so it returns its columns but no rows, in the
+// syntax the driver accepts.
+func emptyResultQuery(driver, query string) string {
+	switch driver {
+	case "sqlserver":
+		return "SELECT TOP 0 * FROM (" + query + ") AS q"
+	case "oracle":
+		// Oracle has no LIMIT and does not allow AS before a table alias.
+		return "SELECT * FROM (" + query + ") q WHERE 1 = 0"
+	default:
+		return "SELECT * FROM (" + query + ") AS q LIMIT 0"
+	}
+}
+
+// IntrospectQueryColumns inspects output column names by executing a query
+// that returns no rows (see emptyResultQuery). For sqlite3 file DSNs, it
+// skips execution if the file does not exist yet so it never creates stray
+// empty database files.
 func IntrospectQueryColumns(ctx context.Context, conn connection.Connection, query string) ([]string, error) {
 	conn.Normalize()
-	query = strings.TrimRight(strings.TrimSpace(query), "; \t\r\n")
+	query = trimQuery(query)
 	if conn.DataSourceName() == "" || query == "" {
 		return nil, nil
 	}
@@ -91,7 +106,7 @@ func IntrospectQueryColumns(ctx context.Context, conn connection.Connection, que
 	ctx, cancel := context.WithTimeout(ctx, introspectTimeout)
 	defer cancel()
 
-	rows, err := db.QueryContext(ctx, "SELECT * FROM ("+query+") AS q LIMIT 0")
+	rows, err := db.QueryContext(ctx, emptyResultQuery(conn.Driver, query))
 	if err != nil {
 		return nil, err
 	}

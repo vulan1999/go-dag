@@ -52,7 +52,7 @@ func TestConnectionFields_Render(t *testing.T) {
 		}
 	}
 
-	html := render(t, ConnectionFormValues{Driver: "postgres", Host: "db.local", Port: "5432", Username: "etl", Password: "secret", Database: "dw"})
+	html := render(t, ConnectionFormValues{Driver: "postgres", Host: "db.local", Port: "5432", Username: "etl", Password: "secret", Database: "dw", NetworkFields: true})
 	for _, want := range []string{
 		`name="host" value="db.local"`,
 		`type="number" name="port" value="5432"`,
@@ -66,6 +66,14 @@ func TestConnectionFields_Render(t *testing.T) {
 	}
 	if strings.Contains(html, `name="dsn"`) {
 		t.Errorf("postgres must not show the DSN input")
+	}
+	if !strings.Contains(html, ">Database</label>") || strings.Contains(html, "Service name") {
+		t.Errorf("postgres: expected the Database label, got: %s", html)
+	}
+
+	html = render(t, ConnectionFormValues{Driver: "oracle", Database: "ORCLPDB1", NetworkFields: true})
+	if !strings.Contains(html, ">Service name</label>") || !strings.Contains(html, `name="database" value="ORCLPDB1"`) {
+		t.Errorf("oracle: expected the Service name label on the database input, got: %s", html)
 	}
 }
 

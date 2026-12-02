@@ -58,6 +58,8 @@ func toFormValues(c *Connection) components.ConnectionFormValues {
 		Username: c.Username,
 		Password: c.Password,
 		Database: c.Database,
+
+		NetworkFields: UsesNetworkFields(c.Driver),
 	}
 	if c.Port != 0 {
 		vals.Port = strconv.Itoa(c.Port)
@@ -81,8 +83,9 @@ func formValues(r *http.Request) components.ConnectionFormValues {
 	if vals.Driver == "" {
 		vals.Driver = DefaultDriver
 	}
+	vals.NetworkFields = UsesNetworkFields(vals.Driver)
 	if vals.Port == "" {
-		if port := DefaultPort(vals.Driver); port != 0 && UsesNetworkFields(vals.Driver) {
+		if port := DefaultPort(vals.Driver); port != 0 && vals.NetworkFields {
 			vals.Port = strconv.Itoa(port)
 		}
 	}

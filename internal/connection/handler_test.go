@@ -56,7 +56,7 @@ func TestHandler_NewFormAndFields(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.Fields(rec, httptest.NewRequest(http.MethodGet, "/connections/fields?driver=mysql&dsn=kept.sqlite&name=x", nil))
+	h.Fields(rec, httptest.NewRequest(http.MethodGet, "/connections/fields?driver=sqlite3&dsn=kept.sqlite&name=x", nil))
 	body = rec.Body.String()
 	if !strings.Contains(body, `name="dsn"`) || !strings.Contains(body, `value="kept.sqlite"`) {
 		t.Errorf("expected fields to keep the typed DSN, got: %s", body)
@@ -284,5 +284,75 @@ func TestHandler_Postgres(t *testing.T) {
 	got, _ = repo.GetByID(ctx, got.ID)
 	if got.Driver != "sqlite3" || got.DSN != "local.sqlite" || got.Host != "" || got.Password != "" || got.Port != 0 {
 		t.Errorf("expected sqlite3 connection without network fields, got %+v", got)
+	}
+}
+
+func TestHandler_MySQLSQLServerOracle(t *testing.T) {
+	h, repo := setupTestHandler(t, nil)
+	ctx := context.Background()
+
+	tests := []struct {
+		driver, label, port, dbLabel string
+	}{
+		{"mysql", "MySQL", "3306", "Database"},
+		{"sqlserver", "Microsoft SQL Server", "1433", "Database"},
+		{"oracle", "Oracle", "1521", "Service name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.driver, func(t *testing.T) {
+			// Switching to the driver shows the network fields with its default port.
+			rec := httptest.NewRecorder()
+			h.Fields(rec, httptest.NewRequest(http.MethodGet, "/connections/fields?driver="+tt.driver+"&dsn=a.sqlite", nil))
+			body := rec.Body.String()
+			for _, want := range []string{`name="host"`, `name="port" value="` + tt.port + `"`, `name="username"`, `type="password" name="password"`, ">" + tt.dbLabel + "</label>", `name="database"`} {
+				if !strings.Contains(body, want) {
+					t.Errorf("expected %q, got: %s", want, body)
+				}
+			}
+			if strings.Contains(body, `name="dsn"`) {
+				t.Errorf("%s must not show the DSN input", tt.label)
+			}
+
+			// Missing fields keep the form open.
+			bad := url.Values{"name": {tt.label + " bad"}, "driver": {tt.driver}, "host": {"db.local"}, "port": {tt.port}, "database": {"dw"}}
+			rec = httptest.NewRecorder()
+			h.Create(rec, formRequest(http.MethodPost, "/connections", bad, ""))
+			if !strings.Contains(rec.Body.String(), "Username is required") {
+				t.Errorf("expected username error, got: %s", rec.Body.String())
+			}
+
+			// Saving stores the fields, lists the target without the password and prefills Edit.
+			good := url.Values{"name": {tt.label}, "driver": {tt.driver}, "host": {"db.local"}, "port": {tt.port}, "username": {"etl"}, "password": {"s3cret"}, "database": {"dw"}, "dsn": {"ignored.sqlite"}}
+			rec = httptest.NewRecorder()
+			h.Create(rec, formRequest(http.MethodPost, "/connections", good, ""))
+			body = rec.Body.String()
+			if !strings.Contains(body, "db.local:"+tt.port+"/dw") || strings.Contains(body, "s3cret") {
+				t.Errorf("expected the target without the password in the list, got: %s", body)
+			}
+
+			var saved *Connection
+			conns, _ := repo.List(ctx)
+			for _, c := range conns {
+				if c.Name == tt.label {
+					saved = c
+				}
+			}
+			if saved == nil {
+				t.Fatalf("connection %q was not saved", tt.label)
+			}
+			if saved.Driver != tt.driver || saved.DSN != "" || saved.Host != "db.local" || saved.Username != "etl" || saved.Password != "s3cret" || saved.Database != "dw" {
+				t.Errorf("unexpected saved connection %+v", saved)
+			}
+
+			rec = httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/connections/"+saved.ID, nil)
+			req.SetPathValue("id", saved.ID)
+			h.EditForm(rec, req)
+			for _, want := range []string{`value="` + tt.driver + `" selected`, `value="db.local"`, `value="` + tt.port + `"`, `value="etl"`, `value="dw"`} {
+				if !strings.Contains(rec.Body.String(), want) {
+					t.Errorf("expected edit form to contain %q", want)
+				}
+			}
+		})
 	}
 }

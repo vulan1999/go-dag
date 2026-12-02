@@ -98,7 +98,7 @@ func (s *DBSourceStage) Execute(ctx context.Context, _ []Record) ([]Record, erro
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx, s.cfg.Query)
+	rows, err := db.QueryContext(ctx, trimQuery(s.cfg.Query))
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute query: %w", err)
 	}
@@ -230,12 +230,22 @@ func (s *DBSinkStage) Execute(ctx context.Context, inputs []Record) ([]Record, e
 	return out, nil
 }
 
+// trimQuery drops surrounding whitespace and trailing semicolons, which some
+// drivers (Oracle) reject.
+func trimQuery(query string) string {
+	return strings.TrimRight(strings.TrimSpace(query), "; \t\r\n")
+}
+
 // placeholder returns the bind parameter for the n-th value (1-based) in the
 // style the driver expects.
 func placeholder(driver string, n int) string {
 	switch driver {
 	case "postgres":
 		return fmt.Sprintf("$%d", n)
+	case "sqlserver":
+		return fmt.Sprintf("@p%d", n)
+	case "oracle":
+		return fmt.Sprintf(":%d", n)
 	default:
 		return "?"
 	}

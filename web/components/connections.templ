@@ -18,6 +18,9 @@ type ConnectionFormValues struct {
 	Username string
 	Password string
 	Database string
+	// NetworkFields shows host, port, username, password and database instead
+	// of the DSN input. The handler sets it from the selected driver.
+	NetworkFields bool
 }
 
 // ConnectionView is a saved connection in the connections list. It never
@@ -56,33 +59,38 @@ templ DriverSelect(drivers []DriverOption, driver string) {
 // ConnectionFields renders the connection inputs for the selected driver:
 // host, port, username, password and database for network drivers, or a DSN.
 templ ConnectionFields(vals ConnectionFormValues) {
-	switch vals.Driver {
-		case "postgres":
-			<div class="form-group">
-				<label for="conn-host">Host</label>
-				<input id="conn-host" type="text" name="host" value={ vals.Host } placeholder="e.g. localhost" required/>
-			</div>
-			<div class="form-group">
-				<label for="conn-port">Port</label>
-				<input id="conn-port" type="number" name="port" value={ vals.Port } min="1" max="65535" required/>
-			</div>
-			<div class="form-group">
-				<label for="conn-username">Username</label>
-				<input id="conn-username" type="text" name="username" value={ vals.Username } autocomplete="off" required/>
-			</div>
-			<div class="form-group">
-				<label for="conn-password">Password</label>
-				<input id="conn-password" type="password" name="password" value={ vals.Password } autocomplete="new-password"/>
-			</div>
-			<div class="form-group">
-				<label for="conn-database">Database</label>
-				<input id="conn-database" type="text" name="database" value={ vals.Database } placeholder="e.g. warehouse" required/>
-			</div>
-		default:
-			<div class="form-group">
-				<label for="conn-dsn">DSN (Database Path)</label>
-				<input id="conn-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. data.sqlite" required/>
-			</div>
+	if vals.NetworkFields {
+		<div class="form-group">
+			<label for="conn-host">Host</label>
+			<input id="conn-host" type="text" name="host" value={ vals.Host } placeholder="e.g. localhost" required/>
+		</div>
+		<div class="form-group">
+			<label for="conn-port">Port</label>
+			<input id="conn-port" type="number" name="port" value={ vals.Port } min="1" max="65535" required/>
+		</div>
+		<div class="form-group">
+			<label for="conn-username">Username</label>
+			<input id="conn-username" type="text" name="username" value={ vals.Username } autocomplete="off" required/>
+		</div>
+		<div class="form-group">
+			<label for="conn-password">Password</label>
+			<input id="conn-password" type="password" name="password" value={ vals.Password } autocomplete="new-password"/>
+		</div>
+		<div class="form-group">
+			<label for="conn-database">
+				if vals.Driver == "oracle" {
+					Service name
+				} else {
+					Database
+				}
+			</label>
+			<input id="conn-database" type="text" name="database" value={ vals.Database } placeholder="e.g. warehouse" required/>
+		</div>
+	} else {
+		<div class="form-group">
+			<label for="conn-dsn">DSN (Database Path)</label>
+			<input id="conn-dsn" type="text" name="dsn" value={ vals.DSN } placeholder="e.g. data.sqlite" required/>
+		</div>
 	}
 }
 

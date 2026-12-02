@@ -202,9 +202,12 @@ func TestDBStages_SavedConnection(t *testing.T) {
 func TestInsertStatement(t *testing.T) {
 	cols := []string{"id", "full_name", "email"}
 	tests := map[string]string{
-		"sqlite3":  "INSERT INTO users (id, full_name, email) VALUES (?, ?, ?)",
-		"":         "INSERT INTO users (id, full_name, email) VALUES (?, ?, ?)",
-		"postgres": "INSERT INTO users (id, full_name, email) VALUES ($1, $2, $3)",
+		"sqlite3":   "INSERT INTO users (id, full_name, email) VALUES (?, ?, ?)",
+		"":          "INSERT INTO users (id, full_name, email) VALUES (?, ?, ?)",
+		"postgres":  "INSERT INTO users (id, full_name, email) VALUES ($1, $2, $3)",
+		"mysql":     "INSERT INTO users (id, full_name, email) VALUES (?, ?, ?)",
+		"sqlserver": "INSERT INTO users (id, full_name, email) VALUES (@p1, @p2, @p3)",
+		"oracle":    "INSERT INTO users (id, full_name, email) VALUES (:1, :2, :3)",
 	}
 	for driver, want := range tests {
 		if got := insertStatement(driver, "users", cols); got != want {
@@ -213,25 +216,93 @@ func TestInsertStatement(t *testing.T) {
 	}
 }
 
-// TestPostgres_Integration runs a db_source -> db_sink round trip against a
-// real PostgreSQL. It is skipped unless GODAG_TEST_POSTGRES_URL is set, e.g.
-// postgres://user:pass@localhost:5432/dbname
+func TestEmptyResultQuery(t *testing.T) {
+	q := "SELECT id FROM users"
+	tests := map[string]string{
+		"sqlite3":   "SELECT * FROM (SELECT id FROM users) AS q LIMIT 0",
+		"postgres":  "SELECT * FROM (SELECT id FROM users) AS q LIMIT 0",
+		"mysql":     "SELECT * FROM (SELECT id FROM users) AS q LIMIT 0",
+		"sqlserver": "SELECT TOP 0 * FROM (SELECT id FROM users) AS q",
+		"oracle":    "SELECT * FROM (SELECT id FROM users) q WHERE 1 = 0",
+	}
+	for driver, want := range tests {
+		if got := emptyResultQuery(driver, q); got != want {
+			t.Errorf("driver %q: got %q, want %q", driver, got, want)
+		}
+	}
+}
+
+func TestTrimQuery(t *testing.T) {
+	for in, want := range map[string]string{
+		"SELECT 1":            "SELECT 1",
+		"  SELECT 1 ;\n":      "SELECT 1",
+		"SELECT 1;;":          "SELECT 1",
+		"SELECT ';' AS x;\t ": "SELECT ';' AS x",
+	} {
+		if got := trimQuery(in); got != want {
+			t.Errorf("trimQuery(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDBSource_TrailingSemicolon(t *testing.T) {
+	conn := connection.Connection{Driver: "sqlite3", DSN: "file:semicolon?mode=memory&cache=shared"}
+	db, err := conn.Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (1)"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	src, err := NewDBSourceStage(json.RawMessage(`{"driver":"sqlite3","dsn":"file:semicolon?mode=memory&cache=shared","query":"SELECT id FROM t;  "}`))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	records, err := src.Execute(context.Background(), nil)
+	if err != nil || len(records) != 1 {
+		t.Errorf("expected one record, got %v (err %v)", records, err)
+	}
+}
+
+// Integration tests run a db_source -> db_sink round trip plus column
+// detection against a real database. Each is skipped unless its environment
+// variable holds scheme://user:pass@host:port/database (for Oracle the path is
+// the service name), e.g. GODAG_TEST_MYSQL_URL=mysql://root:pw@localhost:3306/test.
+
 func TestPostgres_Integration(t *testing.T) {
-	raw := os.Getenv("GODAG_TEST_POSTGRES_URL")
+	runIntegration(t, "postgres", "GODAG_TEST_POSTGRES_URL")
+}
+
+func TestMySQL_Integration(t *testing.T) {
+	runIntegration(t, "mysql", "GODAG_TEST_MYSQL_URL")
+}
+
+func TestSQLServer_Integration(t *testing.T) {
+	runIntegration(t, "sqlserver", "GODAG_TEST_SQLSERVER_URL")
+}
+
+func TestOracle_Integration(t *testing.T) {
+	runIntegration(t, "oracle", "GODAG_TEST_ORACLE_URL")
+}
+
+func runIntegration(t *testing.T, driver, envVar string) {
+	t.Helper()
+	raw := os.Getenv(envVar)
 	if raw == "" {
-		t.Skip("set GODAG_TEST_POSTGRES_URL to run against a real PostgreSQL")
+		t.Skipf("set %s to run against a real %s", envVar, connection.DriverLabel(driver))
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		t.Fatalf("invalid GODAG_TEST_POSTGRES_URL: %v", err)
+		t.Fatalf("invalid %s: %v", envVar, err)
 	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
-		port = 5432
+		port = connection.DefaultPort(driver)
 	}
 	pass, _ := u.User.Password()
 	conn := connection.Connection{
-		ID: "pg", Name: "pg", Driver: "postgres",
+		ID: "it", Name: "it", Driver: driver,
 		Host: u.Hostname(), Port: port, Username: u.User.Username(), Password: pass,
 		Database: strings.TrimPrefix(u.Path, "/"),
 	}
@@ -245,26 +316,33 @@ func TestPostgres_Integration(t *testing.T) {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	src, dst := "godag_src_"+suffix, "godag_dst_"+suffix
 	for _, stmt := range []string{
-		"CREATE TABLE " + src + " (id INTEGER, name TEXT)",
-		"CREATE TABLE " + dst + " (id INTEGER, full_name TEXT)",
-		"INSERT INTO " + src + " (id, name) VALUES (1, 'Ada'), (2, 'Linus')",
+		"CREATE TABLE " + src + " (id INTEGER, name VARCHAR(100))",
+		"CREATE TABLE " + dst + " (id INTEGER, full_name VARCHAR(100))",
+		"INSERT INTO " + src + " (id, name) VALUES (1, 'Ada')",
+		"INSERT INTO " + src + " (id, name) VALUES (2, 'Linus')",
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("setup %q: %v", stmt, err)
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS "+src)
-		_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS "+dst)
+		_, _ = db.ExecContext(ctx, "DROP TABLE "+src)
+		_, _ = db.ExecContext(ctx, "DROP TABLE "+dst)
 	})
 
-	cols, err := IntrospectQueryColumns(ctx, conn, "SELECT * FROM "+src)
-	if err != nil || strings.Join(cols, ",") != "id,name" {
+	// Oracle returns unquoted column names in upper case.
+	idCol, nameCol, fullNameCol := "id", "name", "full_name"
+	if driver == "oracle" {
+		idCol, nameCol, fullNameCol = "ID", "NAME", "FULL_NAME"
+	}
+
+	cols, err := IntrospectQueryColumns(ctx, conn, "SELECT * FROM "+src+";")
+	if err != nil || strings.Join(cols, ",") != idCol+","+nameCol {
 		t.Fatalf("introspect: cols=%v err=%v", cols, err)
 	}
 
 	reg := NewDefaultRegistry(WithConnectionResolver(func(string) (connection.Connection, error) { return conn, nil }))
-	source, err := reg.Create("db_source", json.RawMessage(`{"connection_id":"pg","query":"SELECT id, name AS full_name FROM `+src+` ORDER BY id"}`))
+	source, err := reg.Create("db_source", json.RawMessage(`{"connection_id":"it","query":"SELECT id, name AS full_name FROM `+src+` ORDER BY id;"}`))
 	if err != nil {
 		t.Fatalf("create source: %v", err)
 	}
@@ -273,7 +351,7 @@ func TestPostgres_Integration(t *testing.T) {
 		t.Fatalf("source execute: records=%v err=%v", records, err)
 	}
 
-	sink, err := reg.Create("db_sink", json.RawMessage(`{"connection_id":"pg","table":"`+dst+`","columns":["id","full_name"]}`))
+	sink, err := reg.Create("db_sink", json.RawMessage(`{"connection_id":"it","table":"`+dst+`","columns":["`+idCol+`","`+fullNameCol+`"]}`))
 	if err != nil {
 		t.Fatalf("create sink: %v", err)
 	}
@@ -281,11 +359,20 @@ func TestPostgres_Integration(t *testing.T) {
 		t.Fatalf("sink execute: %v", err)
 	}
 
-	var got string
-	if err := db.QueryRowContext(ctx, "SELECT string_agg(full_name, ',' ORDER BY id) FROM "+dst).Scan(&got); err != nil {
+	rows, err := db.QueryContext(ctx, "SELECT full_name FROM "+dst+" ORDER BY id")
+	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	if got != "Ada,Linus" {
-		t.Errorf("expected Ada,Linus in sink table, got %q", got)
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("verify scan: %v", err)
+		}
+		got = append(got, name)
+	}
+	if strings.Join(got, ",") != "Ada,Linus" {
+		t.Errorf("expected Ada,Linus in sink table, got %v", got)
 	}
 }

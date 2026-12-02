@@ -5,6 +5,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/microsoft/go-mssqldb/msdsn"
+	oracleconfig "github.com/sijms/go-ora/v2/configurations"
 )
 
 func TestSupportedDrivers(t *testing.T) {
@@ -188,4 +192,117 @@ func TestPostgres_DriverNameTargetAndPort(t *testing.T) {
 		t.Fatalf("expected pgx driver to be registered, got %v", err)
 	}
 	_ = db.Close()
+}
+
+// networkTestConn has characters that break naive connection strings.
+func networkTestConn(driver string) Connection {
+	return Connection{
+		Driver: driver, Host: "db.local", Port: 4321,
+		Username: "us@er:x", Password: "p@ss:w/rd?#%;& ()", Database: "my db/x?",
+	}
+}
+
+func TestNetworkDrivers(t *testing.T) {
+	tests := map[string]struct {
+		sqlName string
+		port    int
+	}{
+		"postgres":  {"pgx", 5432},
+		"mysql":     {"mysql", 3306},
+		"sqlserver": {"sqlserver", 1433},
+		"oracle":    {"oracle", 1521},
+	}
+	for driver, want := range tests {
+		t.Run(driver, func(t *testing.T) {
+			if !UsesNetworkFields(driver) {
+				t.Errorf("expected network fields")
+			}
+			if DefaultPort(driver) != want.port {
+				t.Errorf("default port = %d, want %d", DefaultPort(driver), want.port)
+			}
+			c := networkTestConn(driver)
+			if c.SQLDriverName() != want.sqlName {
+				t.Errorf("sql driver = %q, want %q", c.SQLDriverName(), want.sqlName)
+			}
+			if c.Target() != "db.local:4321/my db/x?" || strings.Contains(c.Target(), c.Password) {
+				t.Errorf("unexpected target %q", c.Target())
+			}
+			// Normalize drops the DSN for every network driver.
+			c.DSN = "x"
+			c.Normalize()
+			if c.DSN != "" || c.Host != "db.local" {
+				t.Errorf("unexpected normalized connection %+v", c)
+			}
+			// Missing fields are rejected for every network driver.
+			if err := (Connection{Driver: driver, Host: "h", Port: 1, Username: "u"}).Validate(); !errors.Is(err, ErrInvalid) {
+				t.Errorf("expected missing database to be rejected, got %v", err)
+			}
+			// sql.Open does not connect, so this checks the driver is registered.
+			db, err := c.Open()
+			if err != nil {
+				t.Fatalf("expected %s driver to be registered, got %v", want.sqlName, err)
+			}
+			_ = db.Close()
+		})
+	}
+}
+
+func TestMySQL_DataSourceName(t *testing.T) {
+	plain := Connection{Driver: "mysql", Host: "db.local", Port: 3306, Username: "etl", Password: "secret", Database: "dw"}
+	if got, want := plain.DataSourceName(), "etl:secret@tcp(db.local:3306)/dw"; !strings.HasPrefix(got, want) {
+		t.Errorf("DataSourceName() = %q, want prefix %q", got, want)
+	}
+
+	c := networkTestConn("mysql")
+	c.Username = "us@er" // the MySQL DSN format cannot hold ':' in the username; Open passes the config directly
+	cfg, err := mysql.ParseDSN(c.DataSourceName())
+	if err != nil {
+		t.Fatalf("parse %q: %v", c.DataSourceName(), err)
+	}
+	if cfg.User != c.Username || cfg.Passwd != c.Password || cfg.Addr != "db.local:4321" || cfg.Net != "tcp" || cfg.DBName != c.Database {
+		t.Errorf("round trip mismatch: %+v", cfg)
+	}
+
+	cfg = networkTestConn("mysql").mysqlConfig()
+	if cfg.User != "us@er:x" || cfg.Passwd != "p@ss:w/rd?#%;& ()" || cfg.DBName != "my db/x?" {
+		t.Errorf("unexpected mysql config %+v", cfg)
+	}
+
+	ipv6 := Connection{Driver: "mysql", Host: "::1", Port: 3306, Username: "etl", Database: "dw"}
+	if cfg, err := mysql.ParseDSN(ipv6.DataSourceName()); err != nil || cfg.Addr != "[::1]:3306" {
+		t.Errorf("ipv6: cfg=%+v err=%v", cfg, err)
+	}
+}
+
+func TestSQLServer_DataSourceName(t *testing.T) {
+	plain := Connection{Driver: "sqlserver", Host: "db.local", Port: 1433, Username: "etl", Password: "secret", Database: "dw"}
+	if got, want := plain.DataSourceName(), "sqlserver://etl:secret@db.local:1433?database=dw"; got != want {
+		t.Errorf("DataSourceName() = %q, want %q", got, want)
+	}
+
+	c := networkTestConn("sqlserver")
+	cfg, err := msdsn.Parse(c.DataSourceName())
+	if err != nil {
+		t.Fatalf("parse %q: %v", c.DataSourceName(), err)
+	}
+	if cfg.User != c.Username || cfg.Password != c.Password || cfg.Host != "db.local" || cfg.Port != 4321 || cfg.Database != c.Database {
+		t.Errorf("round trip mismatch: user=%q pass=%q host=%q port=%d db=%q", cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Database)
+	}
+}
+
+func TestOracle_DataSourceName(t *testing.T) {
+	plain := Connection{Driver: "oracle", Host: "db.local", Port: 1521, Username: "etl", Password: "secret", Database: "ORCLPDB1"}
+	if got, want := plain.DataSourceName(), "oracle://etl:secret@db.local:1521/ORCLPDB1"; got != want {
+		t.Errorf("DataSourceName() = %q, want %q", got, want)
+	}
+
+	c := networkTestConn("oracle")
+	c.Database = "my service?#" // Oracle trims slashes around the service name.
+	cfg, err := oracleconfig.ParseConfig(c.DataSourceName())
+	if err != nil {
+		t.Fatalf("parse %q: %v", c.DataSourceName(), err)
+	}
+	if cfg.UserID != c.Username || cfg.Password != c.Password || cfg.ServiceName != c.Database {
+		t.Errorf("round trip mismatch: user=%q pass=%q service=%q", cfg.UserID, cfg.Password, cfg.ServiceName)
+	}
 }

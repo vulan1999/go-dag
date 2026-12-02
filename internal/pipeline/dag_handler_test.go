@@ -737,43 +737,52 @@ func TestHandler_GetSQLColumns_SavedConnection(t *testing.T) {
 	}
 }
 
-func TestHandler_StageWithPostgresConnection(t *testing.T) {
-	h, _, cleanup := setupDAGTestHandler(t)
-	defer cleanup()
-	// Port 1 on localhost refuses connections, so nothing here reaches a server.
-	saveTestConnection(t, h, connection.Connection{ID: "pg", Name: "Warehouse", Driver: "postgres", Host: "127.0.0.1", Port: 1, Username: "etl", Password: "secret", Database: "dw"})
-	pipePath := map[string]string{"id": "pipe-1"}
-
-	req := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/stages/new", nil)
-	req.SetPathValue("id", "pipe-1")
-	rec := httptest.NewRecorder()
-	h.NewStageForm(rec, req)
-	if !strings.Contains(rec.Body.String(), `<option value="pg">Warehouse (PostgreSQL)</option>`) {
-		t.Errorf("expected PostgreSQL connection in the dropdown, got: %s", rec.Body.String())
-	}
-
-	for _, form := range []url.Values{
-		{"id": {"src"}, "type": {"db_source"}, "connection_id": {"pg"}, "query": {"SELECT id, name FROM users"}},
-		{"id": {"dst"}, "type": {"db_sink"}, "connection_id": {"pg"}, "table": {"users_out"}, "columns": {"id, name"}},
+func TestHandler_StageWithNetworkConnection(t *testing.T) {
+	for driver, label := range map[string]string{
+		"postgres":  "PostgreSQL",
+		"mysql":     "MySQL",
+		"sqlserver": "Microsoft SQL Server",
+		"oracle":    "Oracle",
 	} {
-		rec := httptest.NewRecorder()
-		h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", form, pipePath))
-		if strings.Contains(rec.Body.String(), `role="alert"`) {
-			t.Errorf("unexpected error adding %s: %s", form.Get("id"), rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), `data-node-id="`+form.Get("id")+`"`) {
-			t.Errorf("expected stage %s on the canvas", form.Get("id"))
-		}
-	}
+		t.Run(driver, func(t *testing.T) {
+			h, _, cleanup := setupDAGTestHandler(t)
+			defer cleanup()
+			// Port 1 on localhost refuses connections, so nothing here reaches a server.
+			saveTestConnection(t, h, connection.Connection{ID: "net", Name: "Warehouse", Driver: driver, Host: "127.0.0.1", Port: 1, Username: "etl", Password: "secret", Database: "dw"})
+			pipePath := map[string]string{"id": "pipe-1"}
 
-	// Column detection against an unreachable PostgreSQL fails quietly.
-	start := time.Now()
-	rec = httptest.NewRecorder()
-	h.GetSQLColumns(rec, httptest.NewRequest(http.MethodGet, "/stages/sql-columns?connection_id=pg&query="+url.QueryEscape("SELECT * FROM users"), nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="columns" value=""`) {
-		t.Errorf("expected empty columns input, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("column detection took %v; expected it to give up quickly", elapsed)
+			req := httptest.NewRequest(http.MethodGet, "/pipelines/pipe-1/stages/new", nil)
+			req.SetPathValue("id", "pipe-1")
+			rec := httptest.NewRecorder()
+			h.NewStageForm(rec, req)
+			if want := `<option value="net">Warehouse (` + label + `)</option>`; !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("expected %q in the dropdown, got: %s", want, rec.Body.String())
+			}
+
+			for _, form := range []url.Values{
+				{"id": {"src"}, "type": {"db_source"}, "connection_id": {"net"}, "query": {"SELECT id, name FROM users"}},
+				{"id": {"dst"}, "type": {"db_sink"}, "connection_id": {"net"}, "table": {"users_out"}, "columns": {"id, name"}},
+			} {
+				rec := httptest.NewRecorder()
+				h.AddNode(rec, postForm(t, http.MethodPost, "/pipelines/pipe-1/nodes", form, pipePath))
+				if strings.Contains(rec.Body.String(), `role="alert"`) {
+					t.Errorf("unexpected error adding %s: %s", form.Get("id"), rec.Body.String())
+				}
+				if !strings.Contains(rec.Body.String(), `data-node-id="`+form.Get("id")+`"`) {
+					t.Errorf("expected stage %s on the canvas", form.Get("id"))
+				}
+			}
+
+			// Column detection against an unreachable database fails quietly.
+			start := time.Now()
+			rec = httptest.NewRecorder()
+			h.GetSQLColumns(rec, httptest.NewRequest(http.MethodGet, "/stages/sql-columns?connection_id=net&query="+url.QueryEscape("SELECT * FROM users"), nil))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="columns" value=""`) {
+				t.Errorf("expected empty columns input, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Errorf("column detection took %v; expected it to give up quickly", elapsed)
+			}
+		})
 	}
 }

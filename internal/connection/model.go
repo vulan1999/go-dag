@@ -9,9 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-sql-driver/mysql"
+
 	// Database drivers available to connections.
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
+	_ "github.com/microsoft/go-mssqldb"
+	_ "github.com/sijms/go-ora/v2"
 )
 
 // ErrInvalid is returned when a connection is missing or has invalid fields.
@@ -41,7 +45,10 @@ var SupportedDrivers = []DriverOption{
 // networkDrivers connect with host, port, username, password and database
 // instead of a DSN.
 var networkDrivers = map[string]bool{
-	"postgres": true,
+	"postgres":  true,
+	"mysql":     true,
+	"sqlserver": true,
+	"oracle":    true,
 }
 
 // UsesNetworkFields reports whether a driver connects with host, port,
@@ -190,24 +197,49 @@ func (c Connection) hostPort() string {
 // DataSourceName is the driver-specific connection string. Credentials and
 // the database name are escaped so special characters cannot break it.
 func (c Connection) DataSourceName() string {
+	database := strings.TrimSpace(c.Database)
 	switch c.driver() {
 	case "postgres":
-		database := strings.TrimSpace(c.Database)
-		u := url.URL{
-			Scheme:  "postgres",
-			Host:    c.hostPort(),
-			Path:    "/" + database,
-			RawPath: "/" + url.PathEscape(database),
-		}
-		if c.Password != "" {
-			u.User = url.UserPassword(strings.TrimSpace(c.Username), c.Password)
-		} else {
-			u.User = url.User(strings.TrimSpace(c.Username))
-		}
-		return u.String()
+		return c.urlDSN("postgres", "/"+database, "/"+url.PathEscape(database), "")
+	case "oracle":
+		// The database is the Oracle service name.
+		return c.urlDSN("oracle", "/"+database, "/"+url.PathEscape(database), "")
+	case "sqlserver":
+		return c.urlDSN("sqlserver", "", "", url.Values{"database": {database}}.Encode())
+	case "mysql":
+		return c.mysqlConfig().FormatDSN()
 	default:
 		return strings.TrimSpace(c.DSN)
 	}
+}
+
+// mysqlConfig is the MySQL driver configuration of the connection.
+func (c Connection) mysqlConfig() *mysql.Config {
+	cfg := mysql.NewConfig()
+	cfg.User = strings.TrimSpace(c.Username)
+	cfg.Passwd = c.Password
+	cfg.Net = "tcp"
+	cfg.Addr = c.hostPort()
+	cfg.DBName = strings.TrimSpace(c.Database)
+	return cfg
+}
+
+// urlDSN builds a scheme://user:password@host:port/path?query connection
+// string, letting net/url escape the credentials.
+func (c Connection) urlDSN(scheme, path, rawPath, rawQuery string) string {
+	u := url.URL{
+		Scheme:   scheme,
+		Host:     c.hostPort(),
+		Path:     path,
+		RawPath:  rawPath,
+		RawQuery: rawQuery,
+	}
+	if c.Password != "" {
+		u.User = url.UserPassword(strings.TrimSpace(c.Username), c.Password)
+	} else {
+		u.User = url.User(strings.TrimSpace(c.Username))
+	}
+	return u.String()
 }
 
 // Target is a short, password-free description of where the connection
@@ -223,6 +255,15 @@ func (c Connection) Target() string {
 func (c Connection) Open() (*sql.DB, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
+	}
+	if c.driver() == "mysql" {
+		// The MySQL DSN format cannot hold a ':' in the username, so pass the
+		// configuration to the driver directly instead of a connection string.
+		connector, err := mysql.NewConnector(c.mysqlConfig())
+		if err != nil {
+			return nil, err
+		}
+		return sql.OpenDB(connector), nil
 	}
 	return sql.Open(c.SQLDriverName(), c.DataSourceName())
 }
